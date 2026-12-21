@@ -1,3 +1,6 @@
+import { bankingSource } from "@/lib/open-banking";
+import { bankDay } from "@/lib/bank-schedule";
+import { hasInvoiceReference, payerName } from "@/lib/bank-reconciliation";
 import { openAmount } from "@/lib/payments";
 import { prisma } from "@/lib/prisma";
 import { ApiError } from "@/lib/api-helpers";
@@ -79,6 +82,26 @@ export async function sendReminderEmail(invoiceId: string) {
   });
 }
 
+export async function reminderBankCheck(now = new Date()) {
+  if (await bankingSource() !== "NONE") {
+    const run = await prisma.bankReconciliationRun.findUnique({ where: { id: "singleton" } });
+    if (!run?.finishedAt || run.claimedAt || run.error || run.completedDay?.getTime() !== Date.parse(bankDay(now))) return null;
+  }
+  const pending = await prisma.bankTransaction.findMany({
+    where: { OR: [
+      { reviewReason: { not: null } },
+      { amount: { gt: 0 }, payment: null, ignoredAt: null, currency: "EUR" },
+    ] },
+    select: { description: true, reviewInvoiceIds: true, counterpartyName: true, amount: true },
+  });
+  return (invoice: { id: string; number: string | null; customerName: string | null }) => !pending.some((row) =>
+    row.reviewInvoiceIds.includes(invoice.id) ||
+    (invoice.number && (hasInvoiceReference(row.description, invoice.number) ||
+      hasInvoiceReference(row.description, invoice.number.replace(/([-/ ])0+(?=[1-9]\d*$)/, "$1")))) ||
+    (Number(row.amount) > 0 && row.counterpartyName && invoice.customerName &&
+      payerName(row.counterpartyName) === payerName(invoice.customerName)));
+}
+
 /**
  * Automatische Zahlungserinnerungen (Scheduler): frühestens `reminderDays` Tage
  * nach Fälligkeit, danach im selben Abstand erneut, maximal `maxReminders` Mal.
@@ -88,6 +111,8 @@ export async function runAutoReminders() {
   const settings = await getSettings();
   if (!settings.autoReminders || !(await isSmtpConfigured(settings))) return { sent: 0 };
 
+  const mayRemind = await reminderBankCheck();
+  if (!mayRemind) return { sent: 0 };
   const threshold = new Date(startOfToday().getTime() - settings.reminderDays * 86_400_000);
   const candidates = await prisma.invoice.findMany({
     where: {
@@ -101,6 +126,7 @@ export async function runAutoReminders() {
 
   let sent = 0;
   for (const invoice of candidates) {
+    if (!mayRemind(invoice)) continue;
     // lastReminderAt muss zusätzlich reminderDays zurückliegen (threshold bezieht sich auf dueDate)
     if (
       invoice.lastReminderAt &&

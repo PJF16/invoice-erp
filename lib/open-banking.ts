@@ -1,3 +1,5 @@
+import { checkCorrections } from "@/lib/bank-review";
+import { autoReconcile } from "@/lib/bank-reconciliation";
 import { cleanIban, insertBankRows } from "@/lib/bank-exclusions";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -116,7 +118,7 @@ export function bankEntry(row: Entry, accountId: string) {
   const debit = row.creditDebitIndicator === "DBIT";
   if ((!debit && row.creditDebitIndicator !== "CRDT") || row.currency !== "EUR") return null;
   const amount = debit ? row.amount.replace(/^-/, "") : row.amount;
-  if (row.status && !["BOOK", "BOOKED"].includes(row.status.toUpperCase())) return null;
+  if (!row.status || !["BOOK", "BOOKED"].includes(row.status.toUpperCase())) return null;
   if (!row.id || !z.iso.date().safeParse(row.bookingDate).success ||
       (row.valueDate && !z.iso.date().safeParse(row.valueDate).success) ||
       !/^\d+(?:\.\d{1,2}0*)?$/.test(amount) || Number(amount) <= 0 || Number(amount) >= 1e10) {
@@ -144,11 +146,15 @@ export async function readStatement(client: Pick<OpenBankingClient, "getAccounts
   if (!account) throw new ApiError(404, "Bankkonto nicht gefunden");
   if (account.currency !== "EUR") throw new ApiError(400, "Bitte ein EUR-Konto auswählen");
   const rows = [];
+  const seen = new Set<string>();
   let offset = 0;
   while (true) {
     const page = await client.getTransactions(accountId, { from, to, limit: 100, offset });
     if (page.total > 10000 || offset + page.items.length > 10000) throw new ApiError(400, "Bitte den Zeitraum verkleinern (maximal 10.000 Umsätze).");
     for (const item of page.items) {
+      if (seen.has(item.id)) throw new ApiError(502, "Doppelte Umsatz-ID im Kontoauszug. Bitte erneut abrufen.");
+      seen.add(item.id);
+      if (!item.status) throw new ApiError(502, "Buchungsstatus fehlt. Kontoauszug bitte prüfen.");
       const entry = bankEntry(item, accountId);
       if (entry && item.bookingDate! >= from && item.bookingDate! <= to) rows.push({
         ...entry, accountIban: account.iban, accountKey: cleanIban(account.iban) || "id:" + accountId,
@@ -173,19 +179,29 @@ export async function limitImportRange(query: ImportQuery) {
 export async function importBankAccount(input: ImportQuery, userId: string) {
   const query = await limitImportRange(input);
   const { rows, parsedRows, connected } = await withClient((client) => readStatement(client, query));
-  return saveStatement(rows, parsedRows, userId, connected);
+  const result = await saveStatement(rows, parsedRows, userId, connected);
+  const automaticMatches = await autoReconcile(rows.map((row) => row.fingerprint), userId, connected);
+  const unresolved = await prisma.bankTransaction.count({
+    where: { fingerprint: { in: rows.map((row) => row.fingerprint) }, payment: null, ignoredAt: null, amount: { gt: 0 } },
+  });
+  return { ...result, automaticMatches, unresolved };
 }
 
 export async function saveStatement(
   rows: (ReturnType<typeof bankEntry> & { accountIban: string | null; accountKey?: string; accountName?: string | null })[],
-  parsedRows: number, userId: string, connected: (string | null)[] = [],
+  parsedRows: number, userId: string | null, connected: (string | null)[] = [],
 ) {
-  const inserted = await insertBankRows(rows.map((row) => ({
+  const data = rows.map((row) => ({
     ...row, accountKey: row.accountKey || cleanIban(row.accountIban) || "unknown", importedById: userId,
-  })), connected);
+  }));
+  const { inserted, corrected } = await prisma.$transaction(async (tx) => {
+    const inserted = await insertBankRows(data, connected, tx);
+    const corrected = await checkCorrections(tx, data);
+    return { inserted, corrected };
+  }, { timeout: 30000 });
   return {
     parsedRows, incomingRows: rows.filter((row) => Number(row.amount) > 0).length,
-    importedRows: inserted.length, duplicateRows: rows.length - inserted.length, automaticMatches: 0,
+    importedRows: inserted.length, corrected, duplicateRows: rows.length - inserted.length - corrected, automaticMatches: 0,
     unresolved: inserted.filter((row) => !row.ignoredAt && Number(row.amount) > 0).length,
   };
 }

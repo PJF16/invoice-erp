@@ -28,7 +28,7 @@ test("Bankeingänge haben eine stabile Identität pro Konto und Bank-ID", () => 
   assert.equal(entry.description, "RE-42 · RF123");
   assert.equal(entry.fingerprint, bankEntry({ ...credit, note: "Zusatz" }, "a")!.fingerprint);
   assert.notEqual(entry.fingerprint, bankEntry(credit, "b")!.fingerprint);
-  for (const change of [{ status: "PDNG" }, { currency: "USD" }]) {
+  for (const change of [{ status: null }, { status: "" }, { status: "PDNG" }, { currency: "USD" }]) {
     assert.equal(bankEntry({ ...credit, ...change }, "a"), null);
   }
   for (const change of [{ amount: "0.001" }, { id: "" }, { bookingDate: null }]) {
@@ -42,7 +42,7 @@ test("liest alle Seiten und erfasst Ausgänge mit negativem Vorzeichen und über
     getAccounts: async () => [{ id: "a", currency: "EUR", iban: "AT999" } as Account],
     getTransactions: async (_id: string, page?: { offset?: number }) => {
       offsets.push(page!.offset!);
-      const items = [page?.offset ? credit : { ...credit, creditDebitIndicator: "DBIT" }];
+      const items = [page?.offset ? { ...credit, id: "second" } : { ...credit, creditDebitIndicator: "DBIT" }];
       return { items, upcoming: [credit], total: 2, upcomingAsOf: null };
     },
   };
@@ -72,6 +72,15 @@ test("Tagesgrenzen in Wien, Erstimport und Nachholen nach Ausfall", async () => 
   assert.equal(bankDay(new Date("2026-12-01T22:10:00Z")), "2026-12-01");
   const today = new Date("2026-12-30");
   assert.deepEqual(firstImportDay(today, null), new Date("2026-12-01"));
-  assert.deepEqual(firstImportDay(today, null, new Date("2026-11-30")), new Date("2026-11-24"));
+  assert.deepEqual(firstImportDay(today, null, new Date("2026-11-30")), new Date("2026-11-30"));
   assert.deepEqual(firstImportDay(today, new Date("2026-12-29"), today), new Date("2026-12-29"));
+});
+
+test("fehlender Status und überlappende Seiten lassen den Abruf scheitern", async () => {
+  for (const status of [null, "BOOK"]) {
+    await assert.rejects(readStatement({
+      getAccounts: async () => [{ id: "a", currency: "EUR" } as Account],
+      getTransactions: async () => ({ items: [{ ...credit, status }], upcoming: [], total: 2, upcomingAsOf: null }),
+    }, query), status ? /Doppelte Umsatz-ID/ : /Buchungsstatus fehlt/);
+  }
 });

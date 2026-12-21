@@ -45,7 +45,7 @@ export async function bankOverview(filters: BankFilters) {
       select: {
         id: true, accountKey: true, source: true, bookingDate: true, valueDate: true, description: true,
         amount: true, currency: true, counterpartyName: true, counterpartyIban: true, paymentReference: true,
-        exclusionReason: true, ignoredAt: true, payment: { select: { invoice: { select: { id: true, number: true } } } },
+        reviewReason: true, exclusionReason: true, ignoredAt: true, payment: { select: { invoice: { select: { id: true, number: true } } } },
       },
     }),
   ], { isolationLevel: "RepeatableRead" });

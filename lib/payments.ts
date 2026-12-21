@@ -72,6 +72,7 @@ type PaymentInput = {
   grantSkonto?: boolean;
   bankTransactionId?: string;
   automatic?: boolean;
+  bankRevision?: number;
 };
 
 async function payableInvoice(tx: Tx, invoiceId: string) {
@@ -83,17 +84,18 @@ async function payableInvoice(tx: Tx, invoiceId: string) {
   return invoice;
 }
 
-async function recordPaymentTx(tx: Tx, invoiceId: string, input: PaymentInput, userId: string) {
+async function recordPaymentTx(tx: Tx, invoiceId: string, input: PaymentInput, userId: string | null) {
   const invoice = await payableInvoice(tx, invoiceId);
   if (!Number.isFinite(input.amount) || input.amount <= 0) throw new ApiError(400, "Betrag muss größer als 0 sein");
+  if (!userId && !input.automatic) throw new ApiError(400, "Benutzer fehlt");
+  const discount = input.grantSkonto ? skontoAmount(invoice) : Number(invoice.skontoGranted);
+  const remaining = cents(Number(invoice.grossTotal) - Number(invoice.paidTotal) - discount);
+  if (invoice.status === "PAID" || cents(input.amount) > remaining) {
+    throw new ApiError(409, "Die Zahlung übersteigt den offenen Betrag. Bitte Zuordnung prüfen.");
+  }
   if (input.bankTransactionId) {
-    const discount = input.grantSkonto ? skontoAmount(invoice) : Number(invoice.skontoGranted);
-    const remaining = cents(Number(invoice.grossTotal) - Number(invoice.paidTotal) - discount);
     if (input.automatic && (cents(input.amount) !== remaining || !["OPEN", "SENT"].includes(invoice.status))) {
       throw new ApiError(409, "Offener Betrag hat sich geändert");
-    }
-    if (cents(input.amount) > remaining) {
-      throw new ApiError(409, "Der Zahlungseingang übersteigt den offenen Betrag. Bitte Zuordnung prüfen.");
     }
     if (input.automatic) {
       const day = new Date(input.date);
@@ -105,7 +107,7 @@ async function recordPaymentTx(tx: Tx, invoiceId: string, input: PaymentInput, u
     }
     // Auch nach einer manuellen Zahlungskorrektur nie automatisch erneut buchen.
     const claimed = await tx.bankTransaction.updateMany({
-      where: { id: input.bankTransactionId, payment: null, ignoredAt: null, ...(input.automatic ? { manualOnly: false } : {}) },
+      where: { id: input.bankTransactionId, revision: input.bankRevision, reviewReason: null, amount: input.amount, payment: null, ignoredAt: null, ...(input.automatic ? { manualOnly: false } : {}) },
       data: { manualOnly: true },
     });
     if (!claimed.count) throw new ApiError(409, "Bankumsatz bereits bearbeitet");
@@ -118,13 +120,13 @@ async function recordPaymentTx(tx: Tx, invoiceId: string, input: PaymentInput, u
   await tx.payment.create({ data: {
     invoiceId, amount: input.amount, date: input.date, method: input.method,
     reference: input.reference ?? null, note: input.note ?? null, userId,
-    bankTransactionId: input.bankTransactionId,
+    bankTransactionId: input.bankTransactionId, automatic: input.automatic ?? false,
   } });
   return recomputeInvoiceSettlement(tx, invoiceId);
 }
 
 /** Zahlung und Saldo unter derselben Sperre wie Finalisierung und Storno. */
-export async function recordPayment(invoiceId: string, input: PaymentInput, userId: string) {
+export async function recordPayment(invoiceId: string, input: PaymentInput, userId: string | null) {
   return prisma.$transaction(async (tx) => {
     await lockInvoice(tx, invoiceId);
     return recordPaymentTx(tx, invoiceId, input, userId);

@@ -111,11 +111,13 @@ Der Import beginnt frühestens am angegebenen Buchungstag. Bei einem früheren `
 Die folgenden Aufrufe benötigen Rechnungsrechte. Das ERP verwendet serverseitig die konfigurierten Zugangsdaten. Für die ERP-API gilt weiterhin der persönliche ERP-Schlüssel.
 
 1. `GET /api/open-banking/accounts` liefert eine Liste mit `id`, `name`, `bank`, `iban`, `currency`, `importFrom` und `needsReconnect`. Bei fehlender Konfiguration antwortet der Server mit HTTP 503.
-2. `POST /api/open-banking/import` mit `{"accountId":"KONTO_ID","from":"2026-12-01","to":"2026-12-31"}` liest den bei open-banking.io verfügbaren Auszug (maximal 10.000 Umsätze). Die Antwort nennt unter anderem neue Ein- und Ausgänge in `importedRows` und bereits bekannte in `duplicateRows`. Es entstehen noch keine Zahlungen.
+2. `POST /api/open-banking/import` mit `{"accountId":"KONTO_ID","from":"2026-12-01","to":"2026-12-31"}` liest den bei open-banking.io verfügbaren Auszug (maximal 10.000 Umsätze). Die Antwort nennt unter anderem neue Ein- und Ausgänge in `importedRows` und bereits bekannte in `duplicateRows`. Eindeutige Treffer werden sofort gebucht. `automaticMatches` zählt diese Zahlungen, `corrected` die Änderungen bereits bekannter Bankumsätze.
 3. `GET /api/bank-reconciliation` liefert offene Rechnungen in `invoices` und bis zu 500 ungeklärte sowie 30 zuletzt bearbeitete Umsätze in `transactions`. Bei ungeklärten Umsätzen sind `payment` und `ignoredAt` leer. `suggestions` enthält mögliche Zuordnungen mit Begründung.
 4. Zum Bestätigen `POST /api/bank-reconciliation/{id}` mit der ERP-Umsatz-ID und `{"action":"MATCH","invoiceId":"RECHNUNGS_ID","grantSkonto":false}` senden. Das ERP übernimmt Betrag und Buchungsdatum. Bei bereits zugeordneten Umsätzen oder Überschreitung des offenen Betrags folgt HTTP 409. Alternativ sind `{"action":"IGNORE"}` und `{"action":"REOPEN"}` möglich.
 
-Der tägliche Serverlauf synchronisiert EUR-Konten vor den Mahnungen und bucht eindeutig referenzierte Voll- und Restzahlungen einschließlich gültigem Skonto. Auch ein manuell importierter Umsatz kann im nächsten Abrufzeitraum automatisch zugeordnet werden. `GET /api/bank-reconciliation` liefert unter `lastRun` den Status mit `finishedAt`, `running`, `imported`, `matched` und `error`. Vor dem ersten Lauf ist `lastRun` leer.
+Der tägliche Serverlauf synchronisiert EUR-Konten vor den Mahnungen und bucht eindeutig referenzierte Voll- und Restzahlungen einschließlich gültigem Skonto. Der Tageslauf wartet auf alle EUR-Konten. Automatische Zahlungen tragen `automatic: true`, beim Tageslauf sind `userId` und `user` leer. `GET /api/bank-reconciliation` liefert unter `lastRun` den Status mit `finishedAt`, `running`, `imported`, `matched` und `error`. Vor dem ersten Lauf ist `lastRun` leer.
+
+Unter `reviews` stehen mögliche Rückbuchungen und geänderte Bankumsätze. Nach Prüfung und gegebenenfalls Korrektur der Zahlung bestätigt `POST /api/bank-reconciliation/{id}` mit `{"action":"REVIEW","revision":1}` die angezeigte Version. Die aktuelle `revision` aus der Antwort verwenden und auch bei MATCH mitsenden. Eine veraltete Version führt zu HTTP 409.
 
 Für dieselbe Bankbuchung nur einen Weg wählen. Manuelle Zahlungen, ELBA-Dateien und open-banking.io haben keine gemeinsame Umsatz-ID.
 
@@ -143,4 +145,4 @@ Administratoren können Regeln mit `GET /api/bank-exclusions` abrufen und mit `P
 {"field":"TEXT","value":"Rücklagenkonto"}
 ```
 
-`field` unterstützt TEXT und NAME für Teilstrings sowie IBAN für ein exaktes Gegenkonto. Optional begrenzt `accountKey` die Regel auf ein Konto. Bestehende und neue Treffer werden ausgeschlossen. `DELETE /api/bank-exclusions?id=REGEL_ID` entfernt eine Regel für künftige Importe. REOPEN über den Bankabgleich hebt einen einzelnen Ausschluss dauerhaft auf.
+`field` unterstützt TEXT und NAME für Teilstrings sowie IBAN für ein exaktes Gegenkonto. Optional begrenzt `accountKey` die Regel auf ein Konto. Bestehende und neue Treffer werden ausgeschlossen. `DELETE /api/bank-exclusions?id=REGEL_ID` öffnet die betroffenen Umsätze ohne weiteren Ausschlussgrund zur manuellen Prüfung. REOPEN über den Bankabgleich hebt einen einzelnen Ausschluss dauerhaft auf.

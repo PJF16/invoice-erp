@@ -37,8 +37,9 @@ test("ordnet Rechnungsnummer und passenden Betrag automatisch zu", () => {
   const suggestions = suggestMatches({
     amount: 120,
     bookingDate: new Date("2025-09-10T12:00:00Z"),
-    description: "Auftraggeber: Max Mustermann Zahlungsreferenz: RE-2025/0042",
-    counterpartyName: "Max Mustermann",
+    description: "Auftraggeber: Mustermann Beratung GmbH Zahlungsreferenz: RE-2025/0042",
+    paymentReference: "RE-2025/0042",
+    counterpartyName: "Mustermann Beratung GmbH",
   }, [invoice()]);
   assert.equal(suggestions[0]?.invoiceId, "invoice-1");
   assert.equal(suggestions[0]?.confidence, "AUTO");
@@ -59,7 +60,7 @@ test("macht bei passendem Betrag und Kundennamen nur einen Vorschlag", () => {
     amount: 120,
     bookingDate: new Date("2025-09-10T12:00:00Z"),
     description: "Auftraggeber: Mustermann Beratung",
-    counterpartyName: "Mustermann Beratung",
+    counterpartyName: "Mustermann Beratung GmbH",
   }, [invoice()]);
   assert.equal(suggestions[0]?.confidence, "SUGGESTION");
   assert.ok((suggestions[0]?.score ?? 0) >= 50);
@@ -70,7 +71,7 @@ test("erkennt einen fristgerechten Skontobetrag", () => {
     amount: 117.6,
     bookingDate: new Date("2025-09-08T12:00:00Z"),
     description: "Zahlungsreferenz RE 2025 0042",
-    counterpartyName: "Mustermann Beratung",
+    counterpartyName: "Mustermann Beratung GmbH",
   }, [invoice({ skontoPercent: 2, skontoDays: 10 })]);
   assert.equal(suggestions[0]?.confidence, "AUTO");
   assert.equal(suggestions[0]?.grantSkonto, true);
@@ -78,7 +79,7 @@ test("erkennt einen fristgerechten Skontobetrag", () => {
 
 const receipt = {
   amount: 120, bookingDate: new Date("2025-09-10T12:00:00Z"),
-  description: "RE-2025/0042", counterpartyName: null,
+  description: "RE-2025/0042", counterpartyName: "Mustermann Beratung GmbH",
 };
 
 test("frühere IBAN bevorzugt bei gleichem Betrag den richtigen Kunden, bleibt aber ein Vorschlag", () => {
@@ -134,4 +135,20 @@ test("Eigenüberweisungen und eigene Regeln sind kontospezifisch und unabhängig
   assert.match(exclusionReason(external, [{ ...rule, accountKey: "a" }], own)!, /Buchungstext/);
   assert.match(exclusionReason({ ...external, description: "EIGENÜBERWEISUNG" }, [], own)!, /Eigenüberweisung/);
   assert.match(exclusionReason(external, [{ field: "IBAN", value: "AT1234567", accountKey: "" }], own)!, /Gegenkonto/);
+});
+
+test("ELBA verwirft mehrdeutige Beträge vor dem Import", () => {
+  for (const amount of ["1.20", "120.00", "1.200", "", "1e2", "0,005", "1.23,00"]) {
+    assert.throws(() => parseElbaCsv("02.09.2025;Text;02.09.2025;" + amount + ";EUR;ref"), /Betrag/);
+  }
+});
+
+test("mehrdeutige Referenzen und nur ähnliche oder fehlende Namen bleiben manuell", () => {
+  const candidate = invoice({ number: "2026-123", customerName: "Müller EDV GmbH" });
+  for (const description of ["2026-123-45", "2026-123/124", "2026-123 + 124"]) {
+    assert.equal(suggestMatches({ ...receipt, description, counterpartyName: candidate.customerName }, [candidate])[0].confidence, "SUGGESTION");
+  }
+  for (const counterpartyName of [null, "Müller Bau GmbH"]) {
+    assert.equal(suggestMatches({ ...receipt, description: "2026-123", counterpartyName }, [candidate])[0].confidence, "SUGGESTION");
+  }
 });

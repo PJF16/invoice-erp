@@ -29,11 +29,11 @@ export function exclusionReason(row: Details, rules: Rule[], own: Set<string>) {
   return null;
 }
 
-async function exclusions(connected: (string | null)[] = []) {
+async function exclusions(connected: (string | null)[] = [], db: Prisma.TransactionClient = prisma) {
   const [rules, company, accounts] = await Promise.all([
-    prisma.bankExclusionRule.findMany({ orderBy: { createdAt: "asc" } }),
-    prisma.companySettings.findUnique({ where: { id: "singleton" }, select: { iban: true } }),
-    prisma.bankTransaction.groupBy({ by: ["accountKey"] }),
+    db.bankExclusionRule.findMany({ orderBy: { createdAt: "asc" } }),
+    db.companySettings.findUnique({ where: { id: "singleton" }, select: { iban: true } }),
+    db.bankTransaction.groupBy({ by: ["accountKey"] }),
   ]);
   const own = new Set([cleanIban(company?.iban), ...connected.map(cleanIban), ...accounts.map((a) => a.accountKey)]);
   return (row: Details) => exclusionReason(row, rules, own);
@@ -41,10 +41,10 @@ async function exclusions(connected: (string | null)[] = []) {
 
 type ImportRow = Prisma.BankTransactionCreateManyInput & Details;
 
-export async function insertBankRows(rows: ImportRow[], connected: (string | null)[] = []) {
+export async function insertBankRows(rows: ImportRow[], connected: (string | null)[] = [], db: Prisma.TransactionClient = prisma) {
   if (!rows.length) return [];
-  const reasonFor = await exclusions(connected);
-  return prisma.bankTransaction.createManyAndReturn({
+  const reasonFor = await exclusions(connected, db);
+  return db.bankTransaction.createManyAndReturn({
     data: rows.map((row) => {
       const exclusionReason = reasonFor(row);
       return { ...row, exclusionReason, ignoredAt: exclusionReason ? new Date() : null };
@@ -58,7 +58,7 @@ export async function insertBankRows(rows: ImportRow[], connected: (string | nul
 export async function applyBankExclusions(fingerprints?: string[], connected: (string | null)[] = []) {
   const reasonFor = await exclusions(connected);
   const where: Prisma.BankTransactionWhereInput = {
-    payment: null, ignoredAt: null, exclusionOverride: false,
+    payment: null, ignoredAt: null, reviewReason: null, exclusionOverride: false,
     ...(fingerprints ? { fingerprint: { in: fingerprints } } : {}),
   };
   let cursor = "";
@@ -78,7 +78,7 @@ export async function applyBankExclusions(fingerprints?: string[], connected: (s
     }
     for (const [exclusionReason, ids] of groups) {
       const result = await prisma.bankTransaction.updateMany({
-        where: { id: { in: ids }, payment: null, ignoredAt: null, exclusionOverride: false },
+        where: { id: { in: ids }, payment: null, ignoredAt: null, reviewReason: null, exclusionOverride: false },
         data: { ignoredAt: new Date(), exclusionReason },
       });
       count += result.count;
@@ -86,4 +86,25 @@ export async function applyBankExclusions(fingerprints?: string[], connected: (s
     if (rows.length < 500) return count;
     cursor = rows.at(-1)!.id;
   }
+}
+
+export async function removeBankRule(id: string) {
+  return prisma.$transaction(async (tx) => {
+    const rule = await tx.bankExclusionRule.delete({ where: { id } });
+    const reasonFor = await exclusions([], tx);
+    const reason = ({ IBAN: "Gegenkonto", NAME: "Name", TEXT: "Buchungstext" } as Record<string, string>)[rule.field] + " · " + rule.value;
+    const where = { payment: null, exclusionReason: reason, exclusionOverride: false, accountKey: rule.accountKey || undefined };
+    const rows = await tx.bankTransaction.findMany({ where });
+    let reopened = 0;
+    for (const row of rows) {
+      const replacement = reasonFor(row);
+      if (replacement === reason) continue;
+      const result = await tx.bankTransaction.updateMany({
+        where: { ...where, id: row.id },
+        data: replacement ? { exclusionReason: replacement } : { exclusionReason: null, ignoredAt: null, manualOnly: true },
+      });
+      if (!replacement) reopened += result.count;
+    }
+    return reopened;
+  }, { isolationLevel: "Serializable", timeout: 30000 });
 }

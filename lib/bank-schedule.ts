@@ -12,12 +12,13 @@ export function bankDay(now: Date) {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Vienna" }).format(now);
 }
 
-export function firstImportDay(today: Date, start: Date | null, previous?: Date) {
-  if (!previous) return start ?? new Date(today.getTime() - 29 * DAY);
-  return new Date(Math.max(start?.getTime() ?? 0, previous.getTime() - 6 * DAY));
+// Ohne explizites Startdatum bleibt der erste Abrufbeginn dauerhaft erhalten.
+// Auch verspätete Buchungen und Änderungen früherer Tage erneut lesen.
+export function firstImportDay(today: Date, start: Date | null, historyFrom?: Date) {
+  return start ?? historyFrom ?? new Date(today.getTime() - 29 * DAY);
 }
 
-async function syncAccount(client: Client, accountId: string, today: Date, userId: string) {
+async function syncAccount(client: Client, accountId: string, today: Date) {
   const where = { accountId };
   const [settings, cursor] = await Promise.all([
     prisma.openBankingAccount.findUnique({ where }),
@@ -25,16 +26,22 @@ async function syncAccount(client: Client, accountId: string, today: Date, userI
   ]);
   const startDate = settings?.importFrom ?? null;
   const previous = cursor?.startDate?.getTime() === startDate?.getTime() ? cursor?.through : undefined;
-  if (previous && previous >= today) return;
-  const from = firstImportDay(today, startDate, previous);
-  if (from > today) return;
-  await client.sync(accountId);
-  const statement = await readStatement(client, { accountId, from: iso(from), to: iso(today) });
-  const result = await saveStatement(statement.rows, statement.parsedRows, userId, statement.connected);
-  const matched = await autoReconcile(statement.rows.map((row) => row.fingerprint), userId, statement.connected);
-  const data = { startDate, through: today };
+  const historyFrom = firstImportDay(today, startDate, previous ? cursor?.historyFrom ?? firstImportDay(previous, null) : undefined);
+  if (historyFrom > today) return { imported: 0, fingerprints: [] };
+  if (!previous || previous < today) await client.sync(accountId);
+  let imported = 0;
+  const fingerprints: string[] = [];
+  for (let from = historyFrom; from <= today;) {
+    const to = new Date(Math.min(today.getTime(), from.getTime() + 29 * DAY));
+    const statement = await readStatement(client, { accountId, from: iso(from), to: iso(to) });
+    const result = await saveStatement(statement.rows, statement.parsedRows, null, statement.connected);
+    imported += result.importedRows;
+    fingerprints.push(...statement.rows.map((row) => row.fingerprint));
+    from = new Date(to.getTime() + DAY);
+  }
+  const data = { startDate, through: today, historyFrom };
   await prisma.bankSyncCursor.upsert({ where, create: { accountId, ...data }, update: data });
-  return { imported: result.importedRows, matched };
+  return { imported, fingerprints };
 }
 
 // Die Sperre gilt über Prozessgrenzen hinweg und verfällt nach einem Serverabbruch.
@@ -59,18 +66,23 @@ export async function runDailyBankReconciliation(now = new Date(), testClient?: 
   let failed = 0;
   let error: string | null = null;
   try {
-    const admin = await prisma.user.findFirstOrThrow({ where: { role: "ADMIN" }, orderBy: { createdAt: "asc" }, select: { id: true } });
     const run = async (client: Client) => {
-      for (const account of await client.getAccounts()) {
-        if (account.currency !== "EUR") continue;
+      const accounts = await client.getAccounts();
+      const eur = accounts.filter((a) => a.currency === "EUR");
+      if (!eur.length) throw new Error("Kein EUR-Konto");
+      const fingerprints: string[] = [];
+      for (const account of eur) {
         try {
-          const result = await syncAccount(client, account.id, today, admin.id);
-          imported += result?.imported ?? 0;
-          matched += result?.matched ?? 0;
+          if (account.needsReconnect) throw new Error("Verbindung erneuern");
+          const result = await syncAccount(client, account.id, today);
+          imported += result.imported;
+          fingerprints.push(...result.fingerprints);
         } catch {
           failed++;
         }
       }
+      // Erst nach vollständigem Abruf aller Konten über konkurrierende Eingänge entscheiden.
+      if (!failed) matched = await autoReconcile(fingerprints, null, accounts.map((a) => a.iban));
     };
     if (testClient) await run(testClient);
     else await withClient(run);

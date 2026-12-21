@@ -1,3 +1,4 @@
+import { bankReviews, detectReturns } from "@/lib/bank-review";
 import { applyBankExclusions, cleanIban, insertBankRows } from "@/lib/bank-exclusions";
 import { createHash } from "node:crypto";
 import { prisma } from "@/lib/prisma";
@@ -106,9 +107,13 @@ function extract(description: string, label: string, followingLabels: string[]) 
 }
 
 function parseGermanAmount(value: string, row: number) {
+  if (!/^[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{1,2})?$/.test(value.trim()) ||
+      (value.includes(".") && !value.includes(","))) {
+    throw new ApiError(400, 'Ungültiger Betrag in CSV-Zeile ' + row + ' (z. B. 1.234,56)');
+  }
   const normalized = value.trim().replace(/\./g, "").replace(",", ".");
   const amount = Number(normalized);
-  if (!Number.isFinite(amount)) throw new ApiError(400, `Ungültiger Betrag in CSV-Zeile ${row}`);
+  if (!Number.isFinite(amount) || Math.abs(amount) >= 1e10) throw new ApiError(400, `Ungültiger Betrag in CSV-Zeile ${row}`);
   return Math.round(amount * 100) / 100;
 }
 
@@ -121,6 +126,7 @@ export function parseElbaCsv(input: string): ParsedBankTransaction[] {
     }
     const [bookingDate, description, valueDate, rawAmount, rawCurrency, sourceReference] = columns;
     const amount = parseGermanAmount(rawAmount, sourceRow);
+    if (!/^[A-Z]{3}$/i.test(rawCurrency.trim())) throw new ApiError(400, "Ungültige Währung in CSV-Zeile " + sourceRow);
     const party = amount < 0 ? "Empfänger" : "Auftraggeber";
     const counterpartyName = extract(description, party, [
       "Zahlungsreferenz", "Verwendungszweck", `IBAN ${party}`, `BIC ${party}`, "Auftraggeberreferenz",
@@ -149,7 +155,11 @@ function normalized(value: string) {
   return value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 }
 
-function hasInvoiceReference(description: string, invoiceNumber: string) {
+export function payerName(value: string) {
+  return value.normalize("NFC").toLocaleUpperCase("de-AT").trim().replace(/\s+/g, " ");
+}
+
+export function hasInvoiceReference(description: string, invoiceNumber: string) {
   const characters = normalized(invoiceNumber).split("");
   if (characters.length < 4) return normalized(description) === characters.join("");
   const flexibleNumber = characters.join("[^A-Z0-9]*");
@@ -171,6 +181,7 @@ function nameSimilarity(left: string | null, right: string) {
 
 export function suggestMatches(
   transaction: Pick<ParsedBankTransaction, "amount" | "bookingDate" | "description" | "counterpartyName"> & {
+    paymentReference?: string | null;
     payerCustomerId?: string | null;
   },
   invoices: MatchCandidate[],
@@ -244,9 +255,17 @@ export function suggestMatches(
 
     const numberIsDistinct = /[a-z]/i.test(invoice.number) || /^\d{4}(?:\d{4})?-\d{3,}$/.test(invoice.number) ||
       normalized(transaction.description) === normalized(invoice.number);
-    const nameConflict = !!transaction.counterpartyName?.trim() && similarity === 0 && !knownPayer;
-    if (nameConflict) reasons.push("Auftraggeber weicht vom Kundennamen ab");
-    const automatic = exactReference && numberIsDistinct && afterIssue && !conflictingPayer && !nameConflict &&
+    const nameConflict = !transaction.counterpartyName?.trim() ||
+      payerName(transaction.counterpartyName) !== payerName(invoice.customerName) || !normalized(invoice.customerName);
+    // Nur eine vollständige Referenz, optional mit einem eindeutigen Feldnamen.
+    const reference = (transaction.paymentReference || transaction.description).trim();
+    const segments = (value: string) => value.toUpperCase().split(/[- /]+/).join(" ");
+    const standalone = [reference, reference.replace(/^(?:Rechnung(?:snummer)?|Zahlungsreferenz|Verwendungszweck)\s*:?\s+/i, "")]
+      .some((value) => segments(value) === segments(invoice.number!));
+    if (exactReference && !standalone) reasons.push("Keine alleinstehende Rechnungsreferenz");
+    if (nameConflict) reasons.push("Auftraggeber fehlt oder weicht vom Kundennamen ab");
+    if (nameConflict || conflictingPayer || !standalone) score = Math.min(score, 80);
+    const automatic = standalone && exactReference && numberIsDistinct && afterIssue && !conflictingPayer && !nameConflict &&
       !overpayment && (exactAmount || skontoMatch);
     return [{
       invoiceId: invoice.id,
@@ -303,7 +322,7 @@ function toCandidate(invoice: Awaited<ReturnType<typeof invoiceCandidates>>[numb
 
 async function payerHistory() {
   const payments = await prisma.payment.findMany({
-    where: { bankTransactionId: { not: null }, invoice: { status: { in: ["OPEN", "SENT", "PAID"] } } },
+    where: { automatic: false, bankTransaction: { reviewReason: null, revision: 0 }, invoice: { status: { in: ["OPEN", "SENT", "PAID"] } } },
     select: { bankTransaction: { select: { counterpartyIban: true } }, invoice: { select: { customerId: true } } },
   });
   const owners = new Map<string, string | null>();
@@ -316,29 +335,46 @@ async function payerHistory() {
   return owners;
 }
 
-export async function autoReconcile(fingerprints: string[], userId: string, connected: (string | null)[] = []) {
+export async function autoReconcile(fingerprints: string[], userId: string | null, connected: (string | null)[] = []) {
+  await applyBankExclusions(undefined, connected);
+  await detectReturns(hasInvoiceReference);
   if (!fingerprints.length) return 0;
-  await applyBankExclusions(fingerprints, connected);
+  const scope = new Set(fingerprints);
   const pending = await prisma.bankTransaction.findMany({
-    where: { fingerprint: { in: fingerprints }, currency: "EUR", amount: { gt: 0 }, payment: null, ignoredAt: null, manualOnly: false },
+    where: { currency: "EUR", amount: { gt: 0 }, payment: null, ignoredAt: null },
     orderBy: { bookingDate: "asc" },
   });
   if (!pending.length) return 0;
   const owners = await payerHistory();
   const candidates = (await invoiceCandidates()).map(toCandidate);
+  const closed = (await prisma.invoice.findMany({
+    where: { number: { not: null }, status: { in: ["PAID", "CANCELED"] } },
+    select: { number: true },
+  })).map(({ number }) => ({ number: number!, key: normalized(number!) }));
+  const reviews = await prisma.bankTransaction.findMany({ where: { reviewReason: { not: null } }, select: { reviewInvoiceIds: true } });
+  const conflicts = new Set(reviews.flatMap((row) => row.reviewInvoiceIds));
+  const referenced = new Set<string>();
   // Zwei konkurrierende Eingänge für dieselbe Rechnung bleiben beide zur Prüfung offen.
   const proposals = new Map<string, { id: string; grantSkonto: boolean } | null>();
   for (const transaction of pending) {
+    for (const invoice of candidates) {
+      if (!invoice.number || !hasInvoiceReference(transaction.description, invoice.number)) continue;
+      if (referenced.has(invoice.id)) conflicts.add(invoice.id);
+      referenced.add(invoice.id);
+    }
+    if (!scope.has(transaction.fingerprint) || transaction.manualOnly || transaction.reviewReason) continue;
     const [best] = suggestMatches({
       ...transaction, amount: Number(transaction.amount),
       payerCustomerId: owners.get(normalized(transaction.counterpartyIban ?? "")),
     }, candidates);
     if (best?.confidence !== "AUTO") continue;
+    const compact = normalized(transaction.description);
+    if (closed.some(({ number, key }) => compact.includes(key) && hasInvoiceReference(transaction.description, number))) continue;
     proposals.set(best.invoiceId, proposals.has(best.invoiceId) ? null : { id: transaction.id, grantSkonto: best.grantSkonto });
   }
   let matched = 0;
   for (const [invoiceId, proposal] of proposals) {
-    if (!proposal) continue;
+    if (!proposal || conflicts.has(invoiceId)) continue;
     try {
       await reconcileBankTransaction(proposal.id, invoiceId, userId, proposal.grantSkonto, true);
       matched++;
@@ -373,9 +409,10 @@ export async function importElbaCsv(text: string, filename: string, userId: stri
 export async function reconcileBankTransaction(
   bankTransactionId: string,
   invoiceId: string,
-  userId: string,
+  userId: string | null,
   grantSkonto = false,
   automatic = false,
+  revision?: number,
 ) {
   const transaction = await prisma.bankTransaction.findUnique({
     where: { id: bankTransactionId },
@@ -383,6 +420,7 @@ export async function reconcileBankTransaction(
   });
   if (!transaction) throw new ApiError(404, "Bankumsatz nicht gefunden");
   if (transaction.payment) throw new ApiError(409, "Bankumsatz wurde bereits zugeordnet");
+  if (transaction.reviewReason) throw new ApiError(409, "Bitte zuerst die Bankkorrektur prüfen.");
   if (transaction.ignoredAt) throw new ApiError(409, "Bitte den ignorierten Umsatz zuerst wieder öffnen");
   if (transaction.amount.toNumber() <= 0) throw new ApiError(400, "Nur Zahlungseingänge können zugeordnet werden");
   if (transaction.currency !== "EUR") throw new ApiError(400, "Derzeit können nur EUR-Zahlungen zugeordnet werden");
@@ -394,7 +432,7 @@ export async function reconcileBankTransaction(
     note: [automatic ? "Automatisch" : "Manuell", "abgeglichen über", transaction.source === "OPEN_BANKING" ? "open-banking.io" : "ELBA-CSV"].join(" "),
     automatic,
     grantSkonto: grantSkonto || undefined,
-    bankTransactionId,
+    bankTransactionId, bankRevision: revision ?? transaction.revision,
   }, userId);
 }
 
@@ -402,7 +440,7 @@ export async function ignoreBankTransaction(id: string) {
   const transaction = await prisma.bankTransaction.findUnique({ where: { id }, include: { payment: true } });
   if (!transaction) throw new ApiError(404, "Bankumsatz nicht gefunden");
   if (transaction.payment) throw new ApiError(409, "Ein bereits zugeordneter Umsatz kann nicht ignoriert werden");
-  return prisma.bankTransaction.update({ where: { id, payment: null }, data: { ignoredAt: new Date(), manualOnly: true } });
+  return prisma.bankTransaction.update({ where: { id, payment: null, reviewReason: null }, data: { ignoredAt: new Date(), manualOnly: true } });
 }
 
 export async function reopenBankTransaction(id: string) {
@@ -410,9 +448,9 @@ export async function reopenBankTransaction(id: string) {
 }
 
 export async function getReconciliationData(transactionId?: string) {
-  const [unresolvedTransactions, completedTransactions, invoices, owners, run] = await Promise.all([
+  const [unresolvedTransactions, completedTransactions, invoices, owners, reviews, run] = await Promise.all([
     prisma.bankTransaction.findMany({
-      where: { id: transactionId, amount: { gt: 0 }, payment: null, ignoredAt: null },
+      where: { id: transactionId, reviewReason: null, amount: { gt: 0 }, payment: null, ignoredAt: null },
       orderBy: [{ bookingDate: "desc" }, { createdAt: "desc" }],
       take: 500,
       include: { payment: { include: { invoice: { select: { id: true, number: true, customerName: true } } } } },
@@ -425,11 +463,13 @@ export async function getReconciliationData(transactionId?: string) {
     }),
     invoiceCandidates(),
     payerHistory(),
+    bankReviews(),
     prisma.bankReconciliationRun.findUnique({ where: { id: "singleton" } }),
   ]);
   const transactions = [...unresolvedTransactions, ...completedTransactions];
   const candidates = invoices.map(toCandidate);
   return {
+    reviews,
     lastRun: run ? {
       finishedAt: run.finishedAt?.toISOString() ?? null, running: !!run.claimedAt,
       imported: run.imported, matched: run.matched, error: run.error,
@@ -441,7 +481,7 @@ export async function getReconciliationData(transactionId?: string) {
       openAmount: openAmount(invoice),
     })),
     transactions: transactions.map((transaction) => ({
-      id: transaction.id,
+      id: transaction.id, revision: transaction.revision,
       source: transaction.source,
       accountIban: transaction.accountIban,
       bookingDate: transaction.bookingDate.toISOString(),
@@ -464,6 +504,7 @@ export async function getReconciliationData(transactionId?: string) {
         amount: Number(transaction.amount),
         bookingDate: transaction.bookingDate,
         description: transaction.description,
+        paymentReference: transaction.paymentReference,
         counterpartyName: transaction.counterpartyName,
       }, candidates),
     })),

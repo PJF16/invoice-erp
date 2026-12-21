@@ -18,7 +18,7 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
   const tag = crypto.randomUUID();
   const user = await prisma.user.create({ data: { email: `${tag}@example.com`, name: "Regression", passwordHash: "unused", role: "ADMIN" } });
   const warehouse = await prisma.warehouse.create({ data: { name: `Test ${tag}` } });
-  const customer = await prisma.customer.create({ data: { name: `Test ${tag}` } });
+  const customer = await prisma.customer.create({ data: { name: `Test ${tag.replaceAll("-", "")}` } });
   const item = await prisma.item.create({ data: { name: `Test ${tag}` } });
   const movementInput = { itemId: item.id, warehouseId: warehouse.id, userId: user.id };
   const base = { customerId: customer.id, issueDate: new Date("2026-09-01"), dueDate: new Date("2026-09-15"), deliveryDate: new Date("2026-09-01"), servicePeriodStart: new Date("2026-09-01"), servicePeriodEnd: new Date("2026-09-30"), taxTreatment: "STANDARD" as const, lines: [{ description: "Wartung", quantity: 1, unit: "Monat", unitPrice: 100, taxRate: 20, supplyKind: "SERVICE" as const }] };
@@ -141,20 +141,45 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
       await prisma.openBankingAccount.create({ data: { accountId: a, importFrom: new Date("2026-10-01") } });
       const results = await Promise.all([1, 2].map(() => runDailyBankReconciliation(now, client)));
       assert.equal(results.filter(Boolean).length, 1);
-      assert.equal(results.find(Boolean)?.matched, 1);
+      assert.equal(results.find(Boolean)?.matched, 0);
       assert.equal(fromDates[0], "2026-10-01");
       assert.deepEqual(ids, [a, b]);
-      assert.equal((await runDailyBankReconciliation(now, client))?.error, null);
+      assert.equal((await runDailyBankReconciliation(now, client))?.matched, 1);
       assert.equal(await runDailyBankReconciliation(now, client), undefined);
       assert.deepEqual(ids, [a, b, b]);
       const payment = await prisma.payment.findFirstOrThrow({ where: { invoiceId: invoice.id } });
       assert.match(payment.note!, /Automatisch/);
+      assert.equal(payment.userId, null);
+      assert.equal(payment.automatic, true);
       assert.equal((await prisma.invoice.findUniqueOrThrow({ where: { id: invoice.id } })).status, "PAID");
       await deletePayment(payment.id);
       const next = await runDailyBankReconciliation(new Date("2026-10-11T12:00Z"), client);
       assert.equal(next?.imported, 0);
       assert.equal(next?.matched, 0);
       assert.equal(await prisma.payment.count({ where: { invoiceId: invoice.id } }), 0);
+    });
+    await t.test("Verspätete Buchung vor dem bisherigen Sieben-Tage-Fenster nachholen", async () => {
+      const { runDailyBankReconciliation } = await import("../../lib/bank-schedule");
+      const invoice = await newInvoice();
+      const id = crypto.randomUUID();
+      const client = {
+        getAccounts: async () => [{ id, currency: "EUR" } as Account],
+        sync: async () => ({ newTransactions: 1, totalFetched: 1 }),
+        getTransactions: async (_id: string, page?: { from?: string; to?: string }) => {
+          const bookingDate = "2026-10-01";
+          const items = page!.from! <= bookingDate && page!.to! >= bookingDate ? [{
+            id, currency: "EUR", amount: "120.00", creditDebitIndicator: "CRDT", status: "BOOK",
+            bookingDate, remittanceInformation: invoice.number, debtorName: customer.name,
+          } as Transaction] : [];
+          return { items, upcoming: [], total: items.length, upcomingAsOf: null };
+        },
+      };
+      await prisma.bankSyncCursor.create({ data: {
+        accountId: id, historyFrom: new Date("2026-09-10"), through: new Date("2026-10-11"),
+      } });
+      const result = await runDailyBankReconciliation(new Date("2026-10-12T12:00Z"), client);
+      assert.equal(result?.matched, 1);
+      assert.equal((await prisma.invoice.findUniqueOrThrow({ where: { id: invoice.id } })).status, "PAID");
     });
     await t.test("Kontoübersicht filtert beide Richtungen und schützt Eigenüberweisungen, verbuchte Zahlungen und Ausnahmen", async () => {
       const { importElbaCsv, reopenBankTransaction, reconcileBankTransaction, autoReconcile } = await import("../../lib/bank-reconciliation");
@@ -164,10 +189,10 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
       const invoice = await newInvoice();
       const account = "AT" + Date.now() + "10000";
       const csv = [
-        ["Auftraggeber: Test Zahlungsreferenz: " + invoice.number + " IBAN Auftraggeber: " + account, "120,00"],
+        ["Auftraggeber: " + customer.name + " Zahlungsreferenz: " + invoice.number + " IBAN Auftraggeber: " + account, "120,00"],
         ["Empfänger: Vermieter Verwendungszweck: Miete", "-40,00"],
         ["Auftraggeber: Interner Transfer", "30,00"],
-        ["Auftraggeber: Test Zahlungsreferenz: " + invoice.number, "120,00"],
+        ["Auftraggeber: " + customer.name + " Zahlungsreferenz: " + invoice.number, "120,00"],
       ].map(([text, amount], index) => `02.10.2026;"${text}";02.10.2026;${amount};EUR;${tag}-${index}`).join("\n");
       const result = await importElbaCsv(csv, account + ".csv", user.id);
       assert.equal(result.automaticMatches, 1);
@@ -196,6 +221,93 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
       await applyBankExclusions();
       assert.equal((await overview({ status: "BOOKED" })).total, 2);
       assert.equal((await importElbaCsv(csv, account + ".csv", user.id)).importedRows, 0);
+    });
+    await t.test("Überzahlung und doppelte manuelle Erfassung trotz paralleler Anfragen ablehnen", async () => {
+      const invoice = await newInvoice();
+      const pay = (amount: number) => recordPayment(invoice.id, { amount, date: new Date(), method: "BANK_TRANSFER" }, user.id);
+      await assert.rejects(pay(120.01), /offenen Betrag/);
+      const results = await Promise.allSettled([pay(120), pay(120)]);
+      assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+      await assert.rejects(pay(1), /offenen Betrag/);
+    });
+    await t.test("Kontenübergreifende Konkurrenz blockiert automatische Buchung und Mahnung", async () => {
+      const { autoReconcile } = await import("../../lib/bank-reconciliation");
+      const { reminderBankCheck } = await import("../../lib/reminders");
+      const invoice = await newInvoice();
+      const rows = await Promise.all(["a", "b"].map((accountKey) => prisma.bankTransaction.create({ data: {
+        accountKey, fingerprint: crypto.randomUUID(), amount: 120, description: invoice.number!,
+        counterpartyName: customer.name, bookingDate: new Date(), valueDate: new Date(), importedById: user.id,
+      } })));
+      assert.equal(await autoReconcile([rows[0].fingerprint], user.id), 0);
+      assert.equal(await prisma.payment.count({ where: { invoiceId: invoice.id } }), 0);
+      assert.equal((await reminderBankCheck())?.(invoice), false);
+      process.env.OPEN_BANKING_CREDENTIALS = "test";
+      try {
+        assert.equal(await reminderBankCheck(new Date("2026-10-13")), null);
+        await prisma.bankReconciliationRun.update({ where: { id: "singleton" }, data: { error: "Test" } });
+        assert.equal(await reminderBankCheck(new Date("2026-10-12")), null);
+      } finally { delete process.env.OPEN_BANKING_CREDENTIALS; }
+    });
+    await t.test("Änderung einer gebuchten Bank-ID verlangt Prüfung, keine stille Umbuchung", async () => {
+      const { bankEntry, saveStatement } = await import("../../lib/open-banking");
+      const { confirmBankReview } = await import("../../lib/bank-review");
+      const { autoReconcile, reconcileBankTransaction } = await import("../../lib/bank-reconciliation");
+      const invoice = await newInvoice();
+      const entry = bankEntry({ id: crypto.randomUUID(), currency: "EUR", amount: "120.00", creditDebitIndicator: "CRDT",
+        status: "BOOK", bookingDate: "2026-10-01", valueDate: null, remittanceInformation: invoice.number, referenceNumber: null,
+        debtorName: customer.name, debtorIban: null, note: null }, "correction")!;
+      const row = { ...entry, accountIban: null };
+      await saveStatement([row], 1, user.id);
+      assert.equal(await autoReconcile([entry.fingerprint], user.id), 1);
+      const update = { ...row, amount: "100.00" };
+      assert.equal((await saveStatement([update], 1, user.id)).corrected, 1);
+      assert.equal((await saveStatement([update], 1, user.id)).corrected, 0);
+      const bank = await prisma.bankTransaction.findUniqueOrThrow({ where: { fingerprint: row.fingerprint }, include: { payment: true } });
+      assert.equal(Number(bank.amount), 100);
+      assert.equal(Number(bank.payment?.amount), 120);
+      await assert.rejects(confirmBankReview(bank.id, bank.revision, user.id), /Zahlung/);
+      await deletePayment(bank.payment!.id);
+      await assert.rejects(confirmBankReview(bank.id, 0, user.id), /neu laden/);
+      await confirmBankReview(bank.id, bank.revision, user.id);
+      await reconcileBankTransaction(bank.id, invoice.id, user.id);
+      assert.equal(Number((await prisma.invoice.findUniqueOrThrow({ where: { id: invoice.id } })).paidTotal), 100);
+    });
+    await t.test("Rückbuchung mit Referenz bleibt bis zur Bestätigung sichtbar", async () => {
+      const { importElbaCsv, getReconciliationData } = await import("../../lib/bank-reconciliation");
+      const { confirmBankReview } = await import("../../lib/bank-review");
+      const invoice = await newInvoice();
+      await settleFully(invoice.id, user.id);
+      const csv = `02.10.2026;Rücklastschrift ${invoice.number};02.10.2026;-120,00;EUR;${tag}`;
+      await importElbaCsv(csv, "bank.csv", user.id);
+      const review = (await getReconciliationData()).reviews.find((r) => r.invoices.some((i) => i.id === invoice.id))!;
+      assert.match(review.reviewReason!, /Rückbuchung/);
+      await confirmBankReview(review.id, review.revision, user.id);
+      await importElbaCsv(csv, "bank.csv", user.id);
+      assert.ok(!(await getReconciliationData()).reviews.some((r) => r.id === review.id));
+    });
+    await t.test("Rücklastschrift ohne Referenz im selben Auszug verhindert automatische Zahlung", async () => {
+      const { importElbaCsv, getReconciliationData } = await import("../../lib/bank-reconciliation");
+      const invoice = await newInvoice();
+      const csv = [
+        `02.10.2026;Auftraggeber: ${customer.name} Zahlungsreferenz: ${invoice.number};02.10.2026;120,00;EUR;${tag}-in`,
+        `03.10.2026;Rücklastschrift;03.10.2026;-120,00;EUR;${tag}-out`,
+      ].join("\n");
+      const result = await importElbaCsv(csv, "bank.csv", user.id, "account-" + tag);
+      assert.equal(result.automaticMatches, 0);
+      assert.ok((await getReconciliationData()).reviews.some((r) => r.invoices.some((i) => i.id === invoice.id)));
+      assert.equal(await prisma.payment.count({ where: { invoiceId: invoice.id } }), 0);
+    });
+    await t.test("Regelentfernung respektiert verbleibende Regeln und öffnet nur manuell", async () => {
+      const { removeBankRule } = await import("../../lib/bank-exclusions");
+      const { importElbaCsv } = await import("../../lib/bank-reconciliation");
+      const value = "regel-" + tag;
+      const rules = await Promise.all(["TEXT", "NAME"].map((field) => prisma.bankExclusionRule.create({ data: { field, value } })));
+      await importElbaCsv(`02.10.2026;Auftraggeber: ${value};02.10.2026;50,00;EUR;${value}`, "bank.csv", user.id);
+      assert.equal(await removeBankRule(rules[0].id), 0);
+      assert.equal(await removeBankRule(rules[1].id), 1);
+      const bank = await prisma.bankTransaction.findFirstOrThrow({ where: { sourceReference: value } });
+      assert.equal(bank.ignoredAt, null);
+      assert.equal(bank.manualOnly, true);
     });
     await t.test("mehrfaches Bezahlt-Markieren erzeugt nur eine Zahlung", async () => {
       const invoice = await newInvoice();

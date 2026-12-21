@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { requireAdmin, handleApiError, ApiError } from "@/lib/api-helpers";
 import { prisma } from "@/lib/prisma";
 import { bankExclusionSchema } from "@/lib/validation";
-import { applyBankExclusions } from "@/lib/bank-exclusions";
+import { applyBankExclusions, removeBankRule } from "@/lib/bank-exclusions";
 
 export async function GET() {
   try {
@@ -33,8 +33,8 @@ export async function DELETE(req: NextRequest) {
     await requireAdmin();
     const id = req.nextUrl.searchParams.get("id");
     if (!id) throw new ApiError(400, "Regel fehlt.");
-    await prisma.bankExclusionRule.delete({ where: { id } });
-    return NextResponse.json({ ok: true });
+    const reopened = await removeBankRule(id);
+    return NextResponse.json({ ok: true, reopened });
   } catch (error) {
     return handleApiError(error);
   }

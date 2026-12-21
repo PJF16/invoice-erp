@@ -28,7 +28,12 @@ type Account = {
   importFrom: string | null;
 };
 
+function bankAmount(row: { amount: number; currency: string }) {
+  return row.currency === "EUR" ? eur.format(row.amount) : row.amount.toLocaleString("de-AT", { minimumFractionDigits: 2 }) + " " + row.currency;
+}
+
 type Transaction = {
+  revision: number;
   source: string;
   accountIban: string | null;
   id: string;
@@ -47,6 +52,11 @@ type Transaction = {
 
 type Props = {
   initialData: {
+    reviews: {
+      id: string; revision: number; reviewReason: string | null; description: string; amount: number;
+      bookingDate: string; accountIban: string | null; currency: string;
+      invoices: { id: string; number: string | null; customerName: string | null }[];
+    }[];
     lastRun: { finishedAt: string | null; running: boolean; imported: number; matched: number; error: string | null } | null;
     invoices: { id: string; number: string; customerName: string; openAmount: number }[];
     transactions: Transaction[];
@@ -58,6 +68,7 @@ type ImportResult = {
   incomingRows: number;
   importedRows: number;
   duplicateRows: number;
+  corrected?: number;
   automaticMatches: number;
   unresolved: number;
 };
@@ -135,20 +146,22 @@ export function BankReconciliation({ initialData }: Props) {
     router.refresh();
   }
 
-  async function act(id: string, action: "MATCH" | "IGNORE" | "REOPEN", grantSkonto = false) {
+  async function act(id: string, action: "MATCH" | "IGNORE" | "REOPEN" | "REVIEW", grantSkonto = false) {
     const transaction = initialData.transactions.find((row) => row.id === id);
     const invoiceId = transaction ? selectedInvoice(transaction) : "";
     if (action === "MATCH" && !invoiceId) {
       setError("Bitte zuerst eine Rechnung auswählen");
       return;
     }
+    const revision = transaction?.revision ?? initialData.reviews.find((row) => row.id === id)?.revision;
+    if (action === "REVIEW" && !confirm("Hast du die Bankbuchung geprüft und die betroffenen Rechnungen bei Bedarf korrigiert? Die Bestätigung selbst ändert keine Zahlung.")) return;
     if (action === "IGNORE" && !confirm("Diesen Zahlungseingang aus der offenen Liste ausblenden?")) return;
     setBusyId(id);
     setError(null);
     const response = await fetch(`/api/bank-reconciliation/${id}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(action === "MATCH" ? { action, invoiceId, grantSkonto } : { action }),
+      body: JSON.stringify(action === "MATCH" ? { action, invoiceId, grantSkonto, revision } : { action, revision }),
     });
     const data = await response.json().catch(() => null);
     setBusyId(null);
@@ -170,7 +183,7 @@ export function BankReconciliation({ initialData }: Props) {
           </button>
         </div>
         <p className="mt-1 text-xs text-gray-500">
-          Der tägliche Abgleich bucht eindeutige Treffer automatisch. Ein- und Ausgänge erscheinen in der Kontoübersicht.
+          Der Tageslauf und manuelle Importe buchen eindeutige Treffer automatisch. Ein- und Ausgänge erscheinen in der Kontoübersicht.
           Bitte denselben Zeitraum je Konto nur über eine Importquelle einlesen.
         </p>
         {lastRun && <div className="mt-3 rounded-lg bg-gray-50 px-3 py-2 text-sm" role="status">
@@ -179,7 +192,7 @@ export function BankReconciliation({ initialData }: Props) {
               timeZone: "Europe/Vienna", dateStyle: "medium", timeStyle: "short",
             })} Uhr · {lastRun.imported} neu importiert · {lastRun.matched} automatisch gebucht</p>
           )}
-          {lastRun.error && <p className="text-red-700">{lastRun.error} Der nächste Versuch erfolgt beim nächsten stündlichen Lauf.</p>}
+          {lastRun.error && <p className="text-red-700">{lastRun.error} Automatische Mahnungen pausieren bis zum erfolgreichen Abgleich. Der nächste Versuch erfolgt beim nächsten stündlichen Lauf.</p>}
         </div>}
         {accounts?.length === 0 && <p className="mt-3 text-sm">Keine Konten verbunden.</p>}
         {accounts && accounts.length > 0 && (
@@ -200,7 +213,7 @@ export function BankReconciliation({ initialData }: Props) {
             <label>Von<input type="date" name="from" key={accountId + start} min={start} defaultValue={start} required className="mt-1 block rounded-lg border border-gray-300 p-2" /></label>
             <label>Bis<input type="date" name="to" min={start} required className="mt-1 block rounded-lg border border-gray-300 p-2" /></label>
             <button disabled={bankBusy || uploading} className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50">
-              {bankBusy ? "Wird geladen …" : "Umsätze abrufen"}
+              {bankBusy ? "Wird geladen …" : "Abrufen und abgleichen"}
             </button>
           </form>
         )}
@@ -228,11 +241,23 @@ export function BankReconciliation({ initialData }: Props) {
         {result && (
           <p className="mt-3 rounded-lg bg-green-50 p-3 text-sm text-green-800">
             {result.incomingRows} Zahlungseingänge gefunden. Insgesamt {result.importedRows} Umsätze neu importiert, {result.duplicateRows} bereits vorhanden.
+            {!!result.corrected && ` ${result.corrected} von der Bank geändert.`}
             {result.automaticMatches > 0 && ` ${result.automaticMatches} eindeutig zugeordnet.`}
             {result.unresolved > 0 && ` ${result.unresolved} benötigen eine Prüfung.`}
           </p>
         )}
       </section>
+
+      {initialData.reviews.length > 0 && <section className="space-y-3 rounded-xl border border-red-300 bg-red-50 p-5 text-sm">
+        <h2 className="font-semibold text-red-900">Bankkorrekturen und mögliche Rückbuchungen ({initialData.reviews.length})</h2>
+        <p>Bestehende Zahlungen bleiben erhalten. Bitte die Rechnung öffnen, bei Bedarf die Zahlung entfernen und danach die Prüfung bestätigen.</p>
+        {initialData.reviews.map((row) => <div key={row.id} className="space-y-1 break-words border-t border-red-200 pt-3">
+          <strong>{formatDate(row.bookingDate)} · {bankAmount(row)} · {row.accountIban}</strong>
+          <p>{row.reviewReason}</p><p>{row.description}</p>
+          {row.invoices.map((i) => <Link className="block text-blue-700 underline" key={i.id} href={`/invoices/${i.id}`}>{i.number} · {i.customerName}</Link>)}
+          <button className="rounded-lg border bg-white px-3 py-2" disabled={busyId === row.id} onClick={() => act(row.id, "REVIEW")}>Prüfung bestätigen</button>
+        </div>)}
+      </section>}
 
       <section className="rounded-xl border border-gray-200 bg-white shadow-sm">
         <div className="border-b border-gray-200 px-5 py-4">
@@ -252,7 +277,7 @@ export function BankReconciliation({ initialData }: Props) {
                 <div key={transaction.id} className="grid gap-4 p-5 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,0.9fr)]">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                      <span className="text-lg font-semibold tabular-nums">{eur.format(transaction.amount)}</span>
+                      <span className="text-lg font-semibold tabular-nums">{bankAmount(transaction)}</span>
                       <span className="text-xs text-gray-500">gebucht am {formatDate(transaction.bookingDate)}</span>
                     </div>
                     <p className="mt-1 text-xs text-gray-500">
@@ -273,7 +298,8 @@ export function BankReconciliation({ initialData }: Props) {
                       </p>
                       {suggestion && <span className="text-xs font-medium text-amber-700">Trefferwert {suggestion.score}/100</span>}
                     </div>
-                    <select
+                    {transaction.currency !== "EUR" && <p>Nur EUR-Zahlungen können zugeordnet werden.</p>}
+                    <select disabled={transaction.currency !== "EUR"}
                       value={selectedInvoiceId}
                       onChange={(event) => setSelections((current) => ({ ...current, [transaction.id]: event.target.value }))}
                       className="mt-3 w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm"
@@ -293,7 +319,7 @@ export function BankReconciliation({ initialData }: Props) {
                     <div className="mt-4 flex flex-wrap gap-2">
                       <button
                         onClick={() => act(transaction.id, "MATCH", suggestion?.grantSkonto ?? false)}
-                        disabled={busyId === transaction.id || !selectedInvoiceId}
+                        disabled={transaction.currency !== "EUR" || busyId === transaction.id || !selectedInvoiceId}
                         className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                       >
                         {busyId === transaction.id ? "Bitte warten …" : suggestion ? "Vorschlag übernehmen" : "Zuordnen"}
@@ -339,7 +365,7 @@ export function BankReconciliation({ initialData }: Props) {
                         </Link>
                       ) : <span className="text-gray-500">{transaction.exclusionReason || "Nicht zugeordnet"}</span>}
                     </td>
-                    <td className="px-2 py-3 text-right font-medium tabular-nums">{eur.format(transaction.amount)}</td>
+                    <td className="px-2 py-3 text-right font-medium tabular-nums">{bankAmount(transaction)}</td>
                     <td className="px-5 py-3 text-right">
                       {transaction.ignoredAt && (
                         <button onClick={() => act(transaction.id, "REOPEN")} className="text-xs text-blue-700 hover:underline">

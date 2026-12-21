@@ -610,8 +610,9 @@ model Payment {
   method            PaymentMethod    @default(BANK_TRANSFER)
   reference         String?
   note              String?
-  user              User             @relation(fields: [userId], references: [id])
-  userId            String
+  user              User?            @relation(fields: [userId], references: [id], onDelete: Restrict)
+  userId            String?
+  automatic         Boolean          @default(false)
   bankTransaction   BankTransaction? @relation(fields: [bankTransactionId], references: [id], onDelete: SetNull)
   bankTransactionId String?          @unique
   createdAt         DateTime         @default(now())
@@ -640,8 +641,13 @@ model BankTransaction {
   sourceRow          Int?
   ignoredAt          DateTime?
   manualOnly         Boolean   @default(false)
-  importedBy         User      @relation(fields: [importedById], references: [id], onDelete: Restrict)
-  importedById       String
+  importedBy         User?     @relation(fields: [importedById], references: [id], onDelete: Restrict)
+  importedById       String?
+  revision           Int       @default(0)
+  reviewReason       String?
+  reviewInvoiceIds   String[]  @default([])
+  reviewedAt         DateTime?
+  reviewedById       String?
   payment            Payment?
   createdAt          DateTime  @default(now())
 
@@ -852,6 +858,7 @@ model BankSyncCursor {
   accountId  String    @id
   startDate  DateTime? @db.Date
   through    DateTime  @db.Date
+  historyFrom DateTime? @db.Date
 }
 
 model BankExclusionRule {

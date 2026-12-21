@@ -16,7 +16,7 @@ export function BankRules({ accounts, rules, selected }: {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   async function change(form?: HTMLFormElement, id?: string) {
-    if (id && !confirm("Regel entfernen? Bereits ausgeschlossene Umsätze bleiben erhalten und können einzeln wieder geöffnet werden.")) return;
+    if (id && !confirm("Regel entfernen? Umsätze ohne weiteren Ausschlussgrund werden zur manuellen Prüfung geöffnet.")) return;
     setBusy(true);
     setError("");
     setMessage("");
@@ -28,7 +28,7 @@ export function BankRules({ accounts, rules, selected }: {
     setBusy(false);
     if (!response.ok || !data) return setError(data?.error ?? "Regel konnte nicht geändert werden.");
     form?.reset();
-    setMessage(id ? "Regel entfernt." : `Regel gespeichert. Neu ausgeschlossen: ${data.excluded}.`);
+    setMessage(id ? `Regel entfernt. Wieder geöffnet: ${data.reopened}.` : `Regel gespeichert. Neu ausgeschlossen: ${data.excluded}.`);
     router.refresh();
   }
   return (

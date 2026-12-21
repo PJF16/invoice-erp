@@ -94,7 +94,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: Pro
                     {row.exclusionReason && <div className="mt-1 max-w-56 break-words text-xs text-gray-600">{row.exclusionReason}</div>}
                   </td>
                   <td className="p-4 text-sm">
-                    {row.payment ? <Link className="text-blue-700" href={"/invoices/" + row.payment.invoice.id}>{row.payment.invoice.number}</Link>
+                    {row.reviewReason ? <Link className="text-red-700 underline" href="/bankabgleich">Prüfung erforderlich</Link> : row.payment ? <Link className="text-blue-700" href={"/invoices/" + row.payment.invoice.id}>{row.payment.invoice.number}</Link>
                       : row.amount > 0 && <div className="flex flex-col items-start gap-2">
                         {!row.ignoredAt && row.currency === "EUR" && <Link className="text-blue-700" href={"/bankabgleich?transactionId=" + row.id}>Zuordnen</Link>}
                         <BankRowAction id={row.id} reopen={!!row.ignoredAt} />
