@@ -1,4 +1,5 @@
 import test from "node:test";
+import type { Account, Transaction } from "@open-banking-io/client";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -112,6 +113,89 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
       await settleFully(invoice.id, user.id);
       const other = await prisma.bankTransaction.create({ data: { ...entry, fingerprint: tag, importedById: user.id } });
       await assert.rejects(reconcileBankTransaction(other.id, invoice.id, user.id), /offenen Betrag/);
+    });
+    await t.test("Tageslauf synchronisiert einmal, wiederholt nur fehlgeschlagene Konten und respektiert Korrekturen", async () => {
+      const { runDailyBankReconciliation } = await import("../../lib/bank-schedule");
+      const invoice = await newInvoice();
+      const a = crypto.randomUUID(), b = crypto.randomUUID();
+      const ids: string[] = [];
+      const fromDates: string[] = [];
+      const client = {
+        getAccounts: async () => [a, b].map((id) => ({ id, currency: "EUR" } as Account)),
+        sync: async (id: string) => {
+          ids.push(id);
+          if (id === b && ids.length === 2) throw new Error("Temporärer Fehler");
+          return { newTransactions: 1, totalFetched: 1 };
+        },
+        getTransactions: async (id: string, page?: { from?: string }) => {
+          fromDates.push(page!.from!);
+          const items = id === a ? [{
+            id: a, currency: "EUR", amount: "120.00", creditDebitIndicator: "CRDT", status: "BOOK",
+            bookingDate: "2026-10-10", remittanceInformation: invoice.number, debtorName: customer.name,
+          } as Transaction] : [];
+          return { items, upcoming: [], total: items.length, upcomingAsOf: null };
+        },
+      };
+      const now = new Date("2026-10-10T12:00Z");
+      await prisma.bankReconciliationRun.deleteMany({ where: { id: "singleton" } });
+      await prisma.openBankingAccount.create({ data: { accountId: a, importFrom: new Date("2026-10-01") } });
+      const results = await Promise.all([1, 2].map(() => runDailyBankReconciliation(now, client)));
+      assert.equal(results.filter(Boolean).length, 1);
+      assert.equal(results.find(Boolean)?.matched, 1);
+      assert.equal(fromDates[0], "2026-10-01");
+      assert.deepEqual(ids, [a, b]);
+      assert.equal((await runDailyBankReconciliation(now, client))?.error, null);
+      assert.equal(await runDailyBankReconciliation(now, client), undefined);
+      assert.deepEqual(ids, [a, b, b]);
+      const payment = await prisma.payment.findFirstOrThrow({ where: { invoiceId: invoice.id } });
+      assert.match(payment.note!, /Automatisch/);
+      assert.equal((await prisma.invoice.findUniqueOrThrow({ where: { id: invoice.id } })).status, "PAID");
+      await deletePayment(payment.id);
+      const next = await runDailyBankReconciliation(new Date("2026-10-11T12:00Z"), client);
+      assert.equal(next?.imported, 0);
+      assert.equal(next?.matched, 0);
+      assert.equal(await prisma.payment.count({ where: { invoiceId: invoice.id } }), 0);
+    });
+    await t.test("Kontoübersicht filtert beide Richtungen und schützt Eigenüberweisungen, verbuchte Zahlungen und Ausnahmen", async () => {
+      const { importElbaCsv, reopenBankTransaction, reconcileBankTransaction, autoReconcile } = await import("../../lib/bank-reconciliation");
+      const { bankOverview } = await import("../../lib/bank-overview");
+      const { bankFilterSchema } = await import("../../lib/validation");
+      const { applyBankExclusions } = await import("../../lib/bank-exclusions");
+      const invoice = await newInvoice();
+      const account = "AT" + Date.now() + "10000";
+      const csv = [
+        ["Auftraggeber: Test Zahlungsreferenz: " + invoice.number + " IBAN Auftraggeber: " + account, "120,00"],
+        ["Empfänger: Vermieter Verwendungszweck: Miete", "-40,00"],
+        ["Auftraggeber: Interner Transfer", "30,00"],
+        ["Auftraggeber: Test Zahlungsreferenz: " + invoice.number, "120,00"],
+      ].map(([text, amount], index) => `02.10.2026;"${text}";02.10.2026;${amount};EUR;${tag}-${index}`).join("\n");
+      const result = await importElbaCsv(csv, account + ".csv", user.id);
+      assert.equal(result.automaticMatches, 1);
+      const overview = (filters = {}) => bankOverview(bankFilterSchema.parse({ account, ...filters }));
+      const all = await overview({ from: "2026-10-02", to: "2026-10-02" });
+      assert.equal(all.total, 4);
+      assert.equal(all.incoming, 270);
+      assert.equal(all.outgoing, -40);
+      assert.equal((await overview({ direction: "OUT" })).incoming, 0);
+      assert.equal((await overview({ status: "UNBOOKED" })).total, 3);
+      assert.equal((await overview({ status: "BOOKED" })).total, 1);
+      assert.equal((await overview({ status: "OPEN" })).total, 1);
+      assert.equal((await overview({ q: "miete" })).total, 1);
+      const [own] = (await overview({ status: "EXCLUDED" })).transactions;
+      assert.match(own.exclusionReason!, /Eigenüberweisung/);
+      await assert.rejects(reconcileBankTransaction(own.id, invoice.id, user.id), /ignorierten/);
+      await prisma.bankExclusionRule.create({ data: { accountKey: account, field: "NAME", value: "interner" } });
+      await applyBankExclusions();
+      assert.equal((await overview({ status: "EXCLUDED" })).total, 2);
+      const [internal] = (await overview({ q: "interner" })).transactions;
+      await reopenBankTransaction(internal.id);
+      const { fingerprint } = await prisma.bankTransaction.findUniqueOrThrow({ where: { id: internal.id } });
+      await autoReconcile([fingerprint], user.id);
+      assert.equal((await overview({ status: "OPEN" })).total, 1);
+      await reconcileBankTransaction(internal.id, (await newInvoice()).id, user.id);
+      await applyBankExclusions();
+      assert.equal((await overview({ status: "BOOKED" })).total, 2);
+      assert.equal((await importElbaCsv(csv, account + ".csv", user.id)).importedRows, 0);
     });
     await t.test("mehrfaches Bezahlt-Markieren erzeugt nur eine Zahlung", async () => {
       const invoice = await newInvoice();

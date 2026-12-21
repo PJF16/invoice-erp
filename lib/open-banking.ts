@@ -1,3 +1,4 @@
+import { cleanIban, insertBankRows } from "@/lib/bank-exclusions";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { OpenBankingClient, importPrivateKey, type Transaction, type CredentialsBundle } from "@open-banking-io/client";
@@ -49,7 +50,7 @@ async function currentBundle() {
   }
 }
 
-async function withClient<T>(run: (client: OpenBankingClient) => Promise<T>, bundle?: CredentialsBundle) {
+export async function withClient<T>(run: (client: OpenBankingClient) => Promise<T>, bundle?: CredentialsBundle) {
   const credentials = bundle ?? await currentBundle();
   try {
     const client = OpenBankingClient.fromBundle(credentials, {
@@ -109,15 +110,17 @@ export async function clearBankSettings() {
 }
 
 type Entry = Pick<Transaction, "id" | "creditDebitIndicator" | "currency" | "status" | "bookingDate" |
-  "valueDate" | "amount" | "remittanceInformation" | "referenceNumber" | "note" | "debtorName" | "debtorIban">;
+  "valueDate" | "amount" | "remittanceInformation" | "referenceNumber" | "note" | "debtorName" | "debtorIban"> & Partial<Pick<Transaction, "creditorName" | "creditorIban">>;
 
 export function bankEntry(row: Entry, accountId: string) {
-  if (row.creditDebitIndicator !== "CRDT" || row.currency !== "EUR") return null;
+  const debit = row.creditDebitIndicator === "DBIT";
+  if ((!debit && row.creditDebitIndicator !== "CRDT") || row.currency !== "EUR") return null;
+  const amount = debit ? row.amount.replace(/^-/, "") : row.amount;
   if (row.status && !["BOOK", "BOOKED"].includes(row.status.toUpperCase())) return null;
   if (!row.id || !z.iso.date().safeParse(row.bookingDate).success ||
       (row.valueDate && !z.iso.date().safeParse(row.valueDate).success) ||
-      !/^\d+(?:\.\d{1,2}0*)?$/.test(row.amount) || Number(row.amount) <= 0 || Number(row.amount) >= 1e10) {
-    throw new ApiError(502, "Unvollständiger oder ungültiger Zahlungseingang bei open-banking.io.");
+      !/^\d+(?:\.\d{1,2}0*)?$/.test(amount) || Number(amount) <= 0 || Number(amount) >= 1e10) {
+    throw new ApiError(502, "Unvollständiger oder ungültiger Umsatz bei open-banking.io.");
   }
   return {
     source: "OPEN_BANKING",
@@ -125,18 +128,19 @@ export function bankEntry(row: Entry, accountId: string) {
     fingerprint: createHash("sha256").update(JSON.stringify(["OPEN_BANKING", accountId, row.id])).digest("hex"),
     bookingDate: new Date(row.bookingDate + "T12:00:00Z"),
     valueDate: new Date((row.valueDate || row.bookingDate) + "T12:00:00Z"),
-    amount: row.amount,
+    amount: debit ? "-" + amount : amount,
     currency: row.currency,
     description: [row.remittanceInformation, row.referenceNumber, row.note].filter(Boolean).join(" · ") || "Überweisung",
     paymentReference: row.remittanceInformation || row.referenceNumber || row.note || null,
-    counterpartyName: row.debtorName,
-    counterpartyIban: row.debtorIban,
+    counterpartyName: debit ? row.creditorName ?? null : row.debtorName,
+    counterpartyIban: debit ? row.creditorIban ?? null : row.debtorIban,
   };
 }
 
 export async function readStatement(client: Pick<OpenBankingClient, "getAccounts" | "getTransactions">, query: ImportQuery) {
   const { accountId, from, to } = query;
-  const account = (await client.getAccounts()).find((a) => a.id === accountId);
+  const accounts = await client.getAccounts();
+  const account = accounts.find((a) => a.id === accountId);
   if (!account) throw new ApiError(404, "Bankkonto nicht gefunden");
   if (account.currency !== "EUR") throw new ApiError(400, "Bitte ein EUR-Konto auswählen");
   const rows = [];
@@ -146,13 +150,16 @@ export async function readStatement(client: Pick<OpenBankingClient, "getAccounts
     if (page.total > 10000 || offset + page.items.length > 10000) throw new ApiError(400, "Bitte den Zeitraum verkleinern (maximal 10.000 Umsätze).");
     for (const item of page.items) {
       const entry = bankEntry(item, accountId);
-      if (entry && item.bookingDate! >= from && item.bookingDate! <= to) rows.push({ ...entry, accountIban: account.iban });
+      if (entry && item.bookingDate! >= from && item.bookingDate! <= to) rows.push({
+        ...entry, accountIban: account.iban, accountKey: cleanIban(account.iban) || "id:" + accountId,
+        accountName: account.displayName || account.accountName || account.aspspName || null,
+      });
     }
     offset += page.items.length;
     if (offset >= page.total) break;
     if (!page.items.length) throw new ApiError(502, "Unvollständiger Kontoauszug bei open-banking.io.");
   }
-  return { rows, parsedRows: offset };
+  return { rows, parsedRows: offset, connected: accounts.map((a) => a.iban) };
 }
 
 export async function limitImportRange(query: ImportQuery) {
@@ -165,14 +172,20 @@ export async function limitImportRange(query: ImportQuery) {
 
 export async function importBankAccount(input: ImportQuery, userId: string) {
   const query = await limitImportRange(input);
-  const { rows, parsedRows } = await withClient((client) => readStatement(client, query));
-  return saveStatement(rows, parsedRows, userId);
+  const { rows, parsedRows, connected } = await withClient((client) => readStatement(client, query));
+  return saveStatement(rows, parsedRows, userId, connected);
 }
 
-export async function saveStatement(rows: Awaited<ReturnType<typeof readStatement>>["rows"], parsedRows: number, userId: string) {
-  const { count } = await prisma.bankTransaction.createMany({
-    data: rows.map((row) => ({ ...row, importedById: userId })),
-    skipDuplicates: true,
-  });
-  return { parsedRows, incomingRows: rows.length, importedRows: count, duplicateRows: rows.length - count, automaticMatches: 0, unresolved: count };
+export async function saveStatement(
+  rows: (ReturnType<typeof bankEntry> & { accountIban: string | null; accountKey?: string; accountName?: string | null })[],
+  parsedRows: number, userId: string, connected: (string | null)[] = [],
+) {
+  const inserted = await insertBankRows(rows.map((row) => ({
+    ...row, accountKey: row.accountKey || cleanIban(row.accountIban) || "unknown", importedById: userId,
+  })), connected);
+  return {
+    parsedRows, incomingRows: rows.filter((row) => Number(row.amount) > 0).length,
+    importedRows: inserted.length, duplicateRows: rows.length - inserted.length, automaticMatches: 0,
+    unresolved: inserted.filter((row) => !row.ignoredAt && Number(row.amount) > 0).length,
+  };
 }

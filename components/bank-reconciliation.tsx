@@ -40,12 +40,14 @@ type Transaction = {
   counterpartyIban: string | null;
   paymentReference: string | null;
   ignoredAt: string | null;
+  exclusionReason: string | null;
   payment: { id: string; invoiceId: string; invoiceNumber: string | null; customerName: string } | null;
   suggestions: Suggestion[];
 };
 
 type Props = {
   initialData: {
+    lastRun: { finishedAt: string | null; running: boolean; imported: number; matched: number; error: string | null } | null;
     invoices: { id: string; number: string; customerName: string; openAmount: number }[];
     transactions: Transaction[];
   };
@@ -62,6 +64,7 @@ type ImportResult = {
 
 export function BankReconciliation({ initialData }: Props) {
   const router = useRouter();
+  const { lastRun } = initialData;
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [accountId, setAccountId] = useState("");
   const start = accounts?.find((a) => a.id === accountId)?.importFrom ?? "";
@@ -167,9 +170,17 @@ export function BankReconciliation({ initialData }: Props) {
           </button>
         </div>
         <p className="mt-1 text-xs text-gray-500">
-          Gebuchte EUR-Eingänge aus dem letzten verfügbaren Kontoauszug abrufen. Jede Zuordnung wird einzeln bestätigt.
+          Der tägliche Abgleich bucht eindeutige Treffer automatisch. Ein- und Ausgänge erscheinen in der Kontoübersicht.
           Bitte denselben Zeitraum je Konto nur über eine Importquelle einlesen.
         </p>
+        {lastRun && <div className="mt-3 rounded-lg bg-gray-50 px-3 py-2 text-sm" role="status">
+          {lastRun.running ? "Der tägliche Abgleich läuft …" : lastRun.finishedAt && (
+            <p>Letzter Lauf am {new Date(lastRun.finishedAt).toLocaleString("de-AT", {
+              timeZone: "Europe/Vienna", dateStyle: "medium", timeStyle: "short",
+            })} Uhr · {lastRun.imported} neu importiert · {lastRun.matched} automatisch gebucht</p>
+          )}
+          {lastRun.error && <p className="text-red-700">{lastRun.error} Der nächste Versuch erfolgt beim nächsten stündlichen Lauf.</p>}
+        </div>}
         {accounts?.length === 0 && <p className="mt-3 text-sm">Keine Konten verbunden.</p>}
         {accounts && accounts.length > 0 && (
           <form onSubmit={(event) => {
@@ -189,13 +200,13 @@ export function BankReconciliation({ initialData }: Props) {
             <label>Von<input type="date" name="from" key={accountId + start} min={start} defaultValue={start} required className="mt-1 block rounded-lg border border-gray-300 p-2" /></label>
             <label>Bis<input type="date" name="to" min={start} required className="mt-1 block rounded-lg border border-gray-300 p-2" /></label>
             <button disabled={bankBusy || uploading} className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50">
-              {bankBusy ? "Wird geladen …" : "Eingänge abrufen"}
+              {bankBusy ? "Wird geladen …" : "Umsätze abrufen"}
             </button>
           </form>
         )}
         <h2 className="mt-5 border-t border-gray-200 pt-5 text-sm font-semibold">ELBA-CSV importieren</h2>
         <p className="mt-1 text-xs text-gray-500">
-          Es werden ausschließlich positive Zahlungseingänge übernommen. Bereits importierte Buchungen erkennt das System automatisch.
+          Nur Zahlungseingänge werden mit offenen Rechnungen abgeglichen. Bereits importierte Buchungen erkennt das System automatisch.
         </p>
         <form onSubmit={upload} className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
           <input
@@ -216,7 +227,7 @@ export function BankReconciliation({ initialData }: Props) {
         {error && <p className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
         {result && (
           <p className="mt-3 rounded-lg bg-green-50 p-3 text-sm text-green-800">
-            {result.incomingRows} Zahlungseingänge gefunden, {result.importedRows} neu importiert, {result.duplicateRows} bereits vorhanden.
+            {result.incomingRows} Zahlungseingänge gefunden. Insgesamt {result.importedRows} Umsätze neu importiert, {result.duplicateRows} bereits vorhanden.
             {result.automaticMatches > 0 && ` ${result.automaticMatches} eindeutig zugeordnet.`}
             {result.unresolved > 0 && ` ${result.unresolved} benötigen eine Prüfung.`}
           </p>
@@ -227,7 +238,7 @@ export function BankReconciliation({ initialData }: Props) {
         <div className="border-b border-gray-200 px-5 py-4">
           <h2 className="text-sm font-semibold">Zu prüfen</h2>
           <p className="mt-1 text-xs text-gray-500">
-            Vorschläge werden erst nach deiner Bestätigung als Zahlung gebucht.
+            Bitte Teilzahlungen und unklare Treffer prüfen. Eindeutige Eingänge kann der nächste Tageslauf automatisch buchen.
           </p>
         </div>
         {unresolved.length === 0 ? (
@@ -326,7 +337,7 @@ export function BankReconciliation({ initialData }: Props) {
                         <Link href={`/invoices/${transaction.payment.invoiceId}`} className="text-blue-700 hover:underline">
                           {transaction.payment.invoiceNumber} · {transaction.payment.customerName}
                         </Link>
-                      ) : <span className="text-gray-500">Nicht zugeordnet</span>}
+                      ) : <span className="text-gray-500">{transaction.exclusionReason || "Nicht zugeordnet"}</span>}
                     </td>
                     <td className="px-2 py-3 text-right font-medium tabular-nums">{eur.format(transaction.amount)}</td>
                     <td className="px-5 py-3 text-right">

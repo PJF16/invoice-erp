@@ -75,3 +75,63 @@ test("erkennt einen fristgerechten Skontobetrag", () => {
   assert.equal(suggestions[0]?.confidence, "AUTO");
   assert.equal(suggestions[0]?.grantSkonto, true);
 });
+
+const receipt = {
+  amount: 120, bookingDate: new Date("2025-09-10T12:00:00Z"),
+  description: "RE-2025/0042", counterpartyName: null,
+};
+
+test("frühere IBAN bevorzugt bei gleichem Betrag den richtigen Kunden, bleibt aber ein Vorschlag", () => {
+  const candidates = [invoice({ customerId: "a" }), invoice({ id: "2", number: "RE-2025/0043", customerId: "b" })];
+  const [best] = suggestMatches({ ...receipt, description: "Danke", payerCustomerId: "b" }, candidates);
+  assert.equal(best.invoiceId, "2");
+  assert.equal(best.confidence, "SUGGESTION");
+  assert.match(best.reasons.join(), /IBAN/);
+});
+
+test("Teilbeträge, Sammelzahlungen, abweichende IBAN und gekürzte Nummern nie automatisch zuordnen", () => {
+  const candidates = [invoice({ customerId: "a" }), invoice({ id: "2", number: "RE-2025/0043", customerId: "b" })];
+  for (const change of [
+    { amount: 60 }, { counterpartyName: "Andere Firma" }, { payerCustomerId: "b" }, { payerCustomerId: null },
+    { description: "RE-2025/0042 und RE-2025/0043" },
+    { description: "RE-2025/0042 und RE-2025/0099" },
+    { description: "RE-2025/42" }, { bookingDate: new Date("2025-08-31") },
+  ]) {
+    const suggestions = suggestMatches({ ...receipt, ...change }, candidates);
+    assert.ok(suggestions.length > 0);
+    assert.ok(suggestions.every((s) => s.confidence === "SUGGESTION"));
+  }
+});
+
+test("Restzahlung nach Teilzahlung und Skontofrist kalendertaggenau prüfen", () => {
+  assert.equal(suggestMatches({ ...receipt, amount: 70 }, [invoice({ paidTotal: 50 })])[0].confidence, "AUTO");
+  const discounted = invoice({ skontoPercent: 2, skontoDays: 9 });
+  assert.equal(suggestMatches({ ...receipt, amount: 117.6 }, [discounted])[0].grantSkonto, true);
+  assert.equal(suggestMatches({ ...receipt, bookingDate: new Date("2025-09-11"), amount: 117.6 }, [discounted])[0].confidence, "SUGGESTION");
+});
+
+test("erkennt den Standardnummernkreis ohne Präfix auch im Freitext", () => {
+  const [best] = suggestMatches({ ...receipt, description: "Rechnung 2025-042" }, [invoice({ number: "2025-042" })]);
+  assert.equal(best.confidence, "AUTO");
+});
+
+test("ELBA-Ausgänge verwenden Empfängerdaten und behalten das Vorzeichen", () => {
+  const [row] = parseElbaCsv('02.09.2025;"Empfänger: Beispiel GmbH Verwendungszweck: Miete IBAN Empfänger: AT001234567890123456 BIC Empfänger: TESTATXX";02.09.2025;-120,00;EUR;X');
+  assert.equal(row.amount, -120);
+  assert.equal(row.counterpartyName, "Beispiel GmbH");
+  assert.equal(row.counterpartyIban, "AT001234567890123456");
+  assert.equal(row.paymentReference, "Miete");
+});
+
+test("Eigenüberweisungen und eigene Regeln sind kontospezifisch und unabhängig von der Schreibweise", async () => {
+  const { exclusionReason } = await import("../lib/bank-exclusions");
+  const own = new Set(["AT123456"]);
+  const row = { accountKey: "a", description: "Umbuchung", counterpartyIban: "at 1234 56" };
+  assert.match(exclusionReason(row, [], own)!, /Eigenüberweisung/);
+  const external = { ...row, counterpartyIban: "AT1234567" };
+  const rule = { field: "TEXT", value: "umbuch", accountKey: "b" };
+  assert.equal(exclusionReason(external, [rule], own), null);
+  assert.match(exclusionReason(external, [{ ...rule, accountKey: "a" }], own)!, /Buchungstext/);
+  assert.match(exclusionReason({ ...external, description: "EIGENÜBERWEISUNG" }, [], own)!, /Eigenüberweisung/);
+  assert.match(exclusionReason(external, [{ field: "IBAN", value: "AT1234567", accountKey: "" }], own)!, /Gegenkonto/);
+});

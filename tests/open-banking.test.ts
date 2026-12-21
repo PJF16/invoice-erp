@@ -28,7 +28,7 @@ test("Bankeingänge haben eine stabile Identität pro Konto und Bank-ID", () => 
   assert.equal(entry.description, "RE-42 · RF123");
   assert.equal(entry.fingerprint, bankEntry({ ...credit, note: "Zusatz" }, "a")!.fingerprint);
   assert.notEqual(entry.fingerprint, bankEntry(credit, "b")!.fingerprint);
-  for (const change of [{ status: "PDNG" }, { currency: "USD" }, { creditDebitIndicator: "DBIT" }]) {
+  for (const change of [{ status: "PDNG" }, { currency: "USD" }]) {
     assert.equal(bankEntry({ ...credit, ...change }, "a"), null);
   }
   for (const change of [{ amount: "0.001" }, { id: "" }, { bookingDate: null }]) {
@@ -36,7 +36,7 @@ test("Bankeingänge haben eine stabile Identität pro Konto und Bank-ID", () => 
   }
 });
 
-test("liest alle Seiten und überspringt Vormerkungen und Abbuchungen", async () => {
+test("liest alle Seiten und erfasst Ausgänge mit negativem Vorzeichen und überspringt Vormerkungen", async () => {
   const offsets: number[] = [];
   const client = {
     getAccounts: async () => [{ id: "a", currency: "EUR", iban: "AT999" } as Account],
@@ -49,7 +49,9 @@ test("liest alle Seiten und überspringt Vormerkungen und Abbuchungen", async ()
   await assert.rejects(readStatement(client, { ...query, accountId: "unknown" }), /nicht gefunden/);
   const statement = await readStatement(client, query);
   assert.deepEqual(offsets, [0, 1]);
-  assert.equal(statement.rows.length, 1);
+  assert.equal(statement.rows.length, 2);
+  assert.equal(statement.rows[0].amount, "-19.9000");
+  assert.equal(statement.rows[1].amount, "19.9000");
   assert.equal(statement.rows[0].accountIban, "AT999");
 });
 
@@ -62,4 +64,14 @@ test("filtert nach Buchungstag einschließlich beider Grenzen, auch wenn die Ban
     getTransactions: async () => ({ items, upcoming: [], total: items.length, upcomingAsOf: null }),
   }, query);
   assert.deepEqual(statement.rows.map((r) => r.sourceReference), [query.from, query.to]);
+});
+
+test("Tagesgrenzen in Wien, Erstimport und Nachholen nach Ausfall", async () => {
+  const { bankDay, firstImportDay } = await import("../lib/bank-schedule");
+  assert.equal(bankDay(new Date("2026-06-01T22:10:00Z")), "2026-06-02");
+  assert.equal(bankDay(new Date("2026-12-01T22:10:00Z")), "2026-12-01");
+  const today = new Date("2026-12-30");
+  assert.deepEqual(firstImportDay(today, null), new Date("2026-12-01"));
+  assert.deepEqual(firstImportDay(today, null, new Date("2026-11-30")), new Date("2026-11-24"));
+  assert.deepEqual(firstImportDay(today, new Date("2026-12-29"), today), new Date("2026-12-29"));
 });

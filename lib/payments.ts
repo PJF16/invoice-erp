@@ -71,6 +71,7 @@ type PaymentInput = {
   note?: string | null;
   grantSkonto?: boolean;
   bankTransactionId?: string;
+  automatic?: boolean;
 };
 
 async function payableInvoice(tx: Tx, invoiceId: string) {
@@ -87,9 +88,27 @@ async function recordPaymentTx(tx: Tx, invoiceId: string, input: PaymentInput, u
   if (!Number.isFinite(input.amount) || input.amount <= 0) throw new ApiError(400, "Betrag muss größer als 0 sein");
   if (input.bankTransactionId) {
     const discount = input.grantSkonto ? skontoAmount(invoice) : Number(invoice.skontoGranted);
-    if (cents(input.amount) > cents(Number(invoice.grossTotal) - Number(invoice.paidTotal) - discount)) {
+    const remaining = cents(Number(invoice.grossTotal) - Number(invoice.paidTotal) - discount);
+    if (input.automatic && (cents(input.amount) !== remaining || !["OPEN", "SENT"].includes(invoice.status))) {
+      throw new ApiError(409, "Offener Betrag hat sich geändert");
+    }
+    if (cents(input.amount) > remaining) {
       throw new ApiError(409, "Der Zahlungseingang übersteigt den offenen Betrag. Bitte Zuordnung prüfen.");
     }
+    if (input.automatic) {
+      const day = new Date(input.date);
+      day.setUTCHours(0, 0, 0, 0);
+      const duplicate = await tx.payment.findFirst({
+        where: { invoiceId, amount: input.amount, date: { gte: day, lt: new Date(day.getTime() + 86400000) } },
+      });
+      if (duplicate) throw new ApiError(409, "Mögliche doppelte Zahlung");
+    }
+    // Auch nach einer manuellen Zahlungskorrektur nie automatisch erneut buchen.
+    const claimed = await tx.bankTransaction.updateMany({
+      where: { id: input.bankTransactionId, payment: null, ignoredAt: null, ...(input.automatic ? { manualOnly: false } : {}) },
+      data: { manualOnly: true },
+    });
+    if (!claimed.count) throw new ApiError(409, "Bankumsatz bereits bearbeitet");
   }
   if (input.grantSkonto !== undefined) {
     const skonto = input.grantSkonto ? skontoAmount(invoice) : 0;

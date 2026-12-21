@@ -142,7 +142,9 @@ Authorization: Bearer ierp_...
 | `/api/invoices/{id}/payments` | GET, POST | Zahlungen einer Rechnung abrufen oder erfassen |
 | `/api/open-banking/settings` | PUT, DELETE | Zugang und Importbeginn verwalten (nur Admin) |
 | `/api/open-banking/accounts` | GET | Verbundene Bankkonten auflisten |
-| `/api/open-banking/import` | POST | Gebuchte EUR-Eingänge eines Kontos importieren |
+| `/api/open-banking/import` | POST | Gebuchte EUR-Umsätze eines Kontos importieren |
+| `/api/bank-transactions` | GET | Kontoübersicht mit Filtern und Summen |
+| `/api/bank-exclusions` | GET, POST, DELETE | Ausschlussregeln verwalten (nur Admin) |
 | `/api/bank-reconciliation` | GET | Zahlungseingänge und Zuordnungsvorschläge abrufen |
 | `/api/bank-reconciliation/{id}` | POST | Umsatz zuordnen, ignorieren oder erneut prüfen |
 | `/api/invoices/{id}/remind` | POST | Zahlungserinnerung senden |
@@ -161,12 +163,26 @@ Alle fachlichen Endpunkte erfordern eine angemeldete Session oder einen gültige
 ## open-banking.io einrichten
 
 1. Geschäftskonten bei open-banking.io verbinden und unter [Developers](https://open-banking.io/en/developers) die JSON-Datei mit dem privaten Schlüssel exportieren.
-2. Als Administrator unter **Einstellungen → Open Banking** die Datei auswählen. Falls der API-Schlüssel fehlt, diesen separat eintragen. **Zugang prüfen und speichern** ruft die Konten ab und speichert die Zugangsdaten bei Erfolg verschlüsselt. Alle Benutzer und API-Schlüssel mit Rechnungsrechten können die Kontoliste und importierte Eingänge sehen.
+2. Als Administrator unter **Einstellungen → Open Banking** die Datei auswählen. Falls der API-Schlüssel fehlt, diesen separat eintragen. **Zugang prüfen und speichern** ruft die Konten ab und speichert die Zugangsdaten bei Erfolg verschlüsselt. Alle Benutzer und API-Schlüssel mit Rechnungsrechten können die Kontoliste und importierte Ein- und Ausgänge sehen.
 3. Unter **Importbeginn je Konto** für jedes EUR-Konto bei Bedarf den frühesten Buchungstag eintragen und speichern. Der 01.10.2026 schließt den 1. Oktober ein. Ein leeres Feld hebt die Grenze auf. Änderungen betreffen nur neue Importe.
-4. Unter **Bankabgleich → Konten laden** das Konto auswählen, den Zeitraum prüfen und Eingänge abrufen. Die Anwendung liest den bei open-banking.io verfügbaren Datenstand. Bei Bedarf dort die Bankverbindung aktualisieren.
+4. Der tägliche Abgleich startet automatisch. Unter **Bankabgleich** sind der letzte Lauf, Fehler und offene Vorschläge sichtbar. Mit **Konten laden** lassen sich zusätzliche Zeiträume manuell aus dem bei open-banking.io verfügbaren Kontoauszug einlesen.
 
 Das ERP verschlüsselt die Zugangsdaten mit einem aus `OPEN_BANKING_ENCRYPTION_KEY` oder ersatzweise `AUTH_SECRET` abgeleiteten Schlüssel. Diesen Wert bei Sicherung und Wiederherstellung beibehalten. Nach einem Schlüsselwechsel die Zugangsdaten neu hinterlegen. Die Migration für die Bankeinstellungen läuft beim Docker-Start automatisch. Bei manueller Bereitstellung `npx prisma migrate deploy` und `npx prisma generate` ausführen.
 
 Optional bleibt `OPEN_BANKING_CREDENTIALS` als serverseitiger Dateipfad oder einzeiliges JSON verfügbar. Die Web-Konfiguration hat Vorrang. Beim Entfernen der gespeicherten Zugangsdaten wird eine bestehende Serverkonfiguration wieder aktiv. Die Starttermine bleiben erhalten.
 
-Der Import speichert nur gebuchte EUR-Eingänge. Wiederholte Abrufe desselben Kontos erkennen bereits importierte Umsatz-IDs. ELBA-Dateien verwenden andere Kennungen. Für denselben Zeitraum und dasselbe Konto nur eine Quelle verwenden. Beispiele für die REST-API stehen im [Integrationsleitfaden](public/docs/API.md).
+Der Import speichert gebuchte EUR-Ein- und -Ausgänge. Wiederholte Abrufe desselben Kontos erkennen bereits importierte Umsatz-IDs. ELBA-Dateien verwenden andere Kennungen. Für denselben Zeitraum und dasselbe Konto nur eine Quelle verwenden. Beispiele für die REST-API stehen im [Integrationsleitfaden](public/docs/API.md).
+
+### Täglicher Bankabgleich
+
+Der Server prüft beim Start und danach stündlich, ob der Abgleich für den aktuellen Tag in Wien noch aussteht. Wie bei den anderen geplanten Aufgaben muss der Server laufen und `DISABLE_RECURRING_SCHEDULER` darf nicht auf `1` stehen. Der Banklauf erfolgt vor den automatischen Mahnungen. Er aktualisiert jedes fällige EUR-Konto bei der Bank und liest ab dem konfigurierten Startdatum, ohne Datum zunächst 30 Kalendertage. Nachfolgende Läufe holen Ausfälle nach und lesen sieben bereits abgedeckte Tage erneut. Fehlgeschlagene Konten werden beim nächsten Lauf erneut versucht. Erfolgreich synchronisierte Konten werden am selben Tag übersprungen.
+
+Bei eindeutiger vollständiger Rechnungsnummer, passendem Buchungstag und exaktem Restbetrag oder fristgerechtem Skonto bucht das ERP automatisch. Teilbeträge, widersprüchliche Auftraggeberdaten, mehrere Rechnungsnummern und konkurrierende Treffer im selben Auszug bleiben zur Prüfung. Frühere Zuordnungen derselben Auftraggeber-IBAN und verkürzt angegebene Rechnungsnummern verbessern die Vorschläge. Der erste Administrator wird wie bei wiederkehrenden Rechnungen als ausführender Benutzer verwendet. Die Zahlungsnotiz kennzeichnet automatische Buchungen.
+
+Bereits vor der Migration importierte Bankumsätze und bewusst wieder geöffnete oder korrigierte Zuordnungen bleiben manuell. Der Tageslauf prüft nur die Eingänge im abgerufenen Zeitraum. Ergänzende manuelle Importe außerhalb dieses Zeitraums müssen manuell zugeordnet werden.
+
+### Kontoübersicht und Ausschlüsse
+
+Unter **Rechnungen → Kontoübersicht** sind importierte Umsätze beider Richtungen sichtbar. Für ältere Ausgänge den gewünschten Zeitraum erneut über die bisherige Quelle einlesen. Über die Filter lassen sich einzelne Konten, Zeiträume, Ein- und Ausgänge, Buchungsstatus und Text eingrenzen. Die EUR-Summen gelten für die gesamte gefilterte Auswahl. „Verbucht“ bedeutet mit einer ERP-Rechnung verknüpft. „Nicht verbucht“ enthält auch Ausgänge und ausgeschlossene Eingänge. „Zu prüfen“ zeigt nur offene Eingänge.
+
+Eigenüberweisungen erkennt das ERP an bekannten eigenen IBANs (Firmendaten, verbundene Konten beim Bankabruf und bisher importierte Konten) sowie den Begriffen Eigenüberweisung und Eigenübertrag. Administratoren können weitere Regeln für alle Konten oder ein bestimmtes Konto erstellen. Die Gegen-IBAN muss vollständig übereinstimmen, für Name und Buchungstext reicht ein Teilstring. Jede Regel wirkt einzeln auf bestehende und neue Umsätze ohne Rechnungszuordnung. Ein ausgeschlossener Eingang lässt sich über **Wieder öffnen** dauerhaft ausnehmen und manuell zuordnen. Das Entfernen einer Regel ändert bestehende Ausschlüsse nicht.

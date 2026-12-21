@@ -106,7 +106,7 @@ export function OpenBankingSettingsForm({ initialSource }: { initialSource: Sour
               setError(""); setMessage(""); setAccounts(null); setReload((n) => n + 1);
             }}>Konten neu laden</button>
           </div>
-          <p className="mt-1 text-sm text-gray-600">Der gewählte Buchungstag zählt mit. Ein leeres Feld erlaubt jeden Zeitraum. Bereits importierte Umsätze bleiben erhalten.</p>
+          <p className="mt-1 text-sm text-gray-600">Der tägliche Abgleich startet ab dem gewählten Buchungstag. Ohne Datum berücksichtigt der erste Lauf die letzten 30 Tage. Der manuelle Abruf bleibt dann zeitlich unbegrenzt.</p>
           {!accounts && !error && <p className="mt-4 text-sm">Konten werden geladen …</p>}
           {accounts && !eur.length && <p className="mt-4 text-sm">Keine EUR-Konten verbunden.</p>}
           {eur.length > 0 && <form onSubmit={(event) => {

@@ -155,7 +155,18 @@ export const openApiDocument = {
       delete: operation("Bankabgleich", "Gespeicherte Zugangsdaten entfernen", { admin: true }),
     }),
     "/api/open-banking/accounts": path({ get: operation("Bankabgleich", "Verbundene Konten bei open-banking.io auflisten") }),
-    "/api/open-banking/import": path({ post: operation("Bankabgleich", "Gebuchte EUR-Eingänge zur Prüfung importieren", { body: "OpenBankingImport" }) }),
+    "/api/open-banking/import": path({ post: operation("Bankabgleich", "Gebuchte EUR-Umsätze importieren", { body: "OpenBankingImport" }) }),
+    "/api/bank-transactions": path({
+      get: operation("Bankabgleich", "Kontoübersicht mit Summen und 50 Umsätzen je Seite", { parameters: [
+        query("account"), query("status", "string", "BOOKED, UNBOOKED, OPEN, EXCLUDED oder IGNORED"),
+        query("direction", "string", "IN oder OUT"), query("q"), query("from"), query("to"), query("page", "integer"),
+      ] }),
+    }),
+    "/api/bank-exclusions": path({
+      get: operation("Bankabgleich", "Ausschlussregeln auflisten", { admin: true }),
+      post: operation("Bankabgleich", "Regel speichern und auf nicht verbuchte Umsätze anwenden", { admin: true, body: "BankExclusion" }),
+      delete: operation("Bankabgleich", "Regel für künftige Importe entfernen", { admin: true, parameters: [{ ...query("id"), required: true }] }),
+    }),
     "/api/bank-reconciliation": path({ get: operation("Bankabgleich", "Bankumsätze mit Zuordnungsvorschlägen und offenen Rechnungen abrufen") }),
     "/api/invoices/{id}/payments": path({
       get: operation("Zahlungen", "Zahlungen einer Rechnung auflisten", { parameters: [id] }),
@@ -257,6 +268,10 @@ export const openApiDocument = {
       OfferStatusInput: { type: "object", required: ["status"], properties: { status: { type: "string", enum: ["OPEN", "ACCEPTED", "REJECTED"] } } },
       InvoiceStatusInput: { type: "object", required: ["status"], properties: { status: { type: "string", enum: ["OPEN", "PAID", "CANCELED"], description: "CANCELED erzeugt immer eine verknüpfte Stornorechnung." } } },
       FinalizeInvoiceInput: { type: "object", properties: { acknowledgeUidWarning: { type: "boolean", default: false }, uidCheckOverrideReason: { type: ["string", "null"], minLength: 3, maxLength: 500 } } },
+      BankExclusion: {
+        type: "object", required: ["field", "value"], additionalProperties: false,
+        properties: { accountKey: { type: "string", default: "" }, field: { type: "string", enum: ["IBAN", "NAME", "TEXT"] }, value: { type: "string", minLength: 3, maxLength: 200 } },
+      },
       OpenBankingSettings: {
         oneOf: [
           { type: "object", required: ["credentials"], additionalProperties: false, properties: {

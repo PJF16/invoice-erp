@@ -523,3 +523,21 @@ export const invoiceRecipientSchema = z.strictObject({
   customerUid: z.string("Ungültige UID").trim().max(50, "UID zu lang")
     .regex(/^[^\r\n]*$/, "Die UID muss einzeilig sein").transform(value => value || null),
 });
+
+export const bankExclusionSchema = z.strictObject({
+  accountKey: z.string().trim().max(300).default(""),
+  field: z.enum(["IBAN", "NAME", "TEXT"]),
+  value: z.string().trim().min(3).max(200),
+}).transform((input) => ({
+  ...input, value: input.field === "IBAN" ? input.value.replace(/\s/g, "").toUpperCase() : input.value,
+})).refine((input) => input.field !== "IBAN" || /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(input.value));
+
+export const bankFilterSchema = z.object({
+  account: z.string().trim().max(300).default(""),
+  status: z.enum(["", "BOOKED", "UNBOOKED", "OPEN", "EXCLUDED", "IGNORED"]).default(""),
+  direction: z.enum(["", "IN", "OUT"]).default(""),
+  q: z.string().trim().max(200).default(""),
+  from: z.union([z.literal(""), z.iso.date()]).default(""),
+  to: z.union([z.literal(""), z.iso.date()]).default(""),
+  page: z.coerce.number().int().min(1).max(1000000).default(1),
+}).refine(({ from, to }) => !from || !to || from <= to, "Ungültiger Zeitraum");

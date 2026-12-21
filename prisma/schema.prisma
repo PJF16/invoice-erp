@@ -623,6 +623,10 @@ model BankTransaction {
   id                 String    @id @default(cuid())
   fingerprint        String    @unique
   accountIban        String?
+  accountKey         String    @default("unknown")
+  accountName        String?
+  exclusionReason    String?
+  exclusionOverride  Boolean   @default(false)
   bookingDate        DateTime
   valueDate          DateTime
   amount             Decimal   @db.Decimal(12, 2)
@@ -635,6 +639,7 @@ model BankTransaction {
   sourceReference    String?
   sourceRow          Int?
   ignoredAt          DateTime?
+  manualOnly         Boolean   @default(false)
   importedBy         User      @relation(fields: [importedById], references: [id], onDelete: Restrict)
   importedById       String
   payment            Payment?
@@ -642,6 +647,7 @@ model BankTransaction {
 
   @@index([bookingDate])
   @@index([ignoredAt, bookingDate])
+  @@index([accountKey, bookingDate])
 }
 
 model InvoiceLine {
@@ -830,4 +836,30 @@ model OpenBankingSettings {
 model OpenBankingAccount {
   accountId  String   @id
   importFrom DateTime @db.Date
+}
+
+model BankReconciliationRun {
+  id            String    @id @default("singleton")
+  claimedAt     DateTime?
+  completedDay  DateTime? @db.Date
+  finishedAt    DateTime?
+  error         String?
+  imported      Int       @default(0)
+  matched       Int       @default(0)
+}
+
+model BankSyncCursor {
+  accountId  String    @id
+  startDate  DateTime? @db.Date
+  through    DateTime  @db.Date
+}
+
+model BankExclusionRule {
+  id         String   @id @default(cuid())
+  field      String
+  value      String
+  accountKey String   @default("")
+  createdAt  DateTime @default(now())
+
+  @@unique([accountKey, field, value])
 }

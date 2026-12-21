@@ -111,9 +111,11 @@ Der Import beginnt frühestens am angegebenen Buchungstag. Bei einem früheren `
 Die folgenden Aufrufe benötigen Rechnungsrechte. Das ERP verwendet serverseitig die konfigurierten Zugangsdaten. Für die ERP-API gilt weiterhin der persönliche ERP-Schlüssel.
 
 1. `GET /api/open-banking/accounts` liefert eine Liste mit `id`, `name`, `bank`, `iban`, `currency`, `importFrom` und `needsReconnect`. Bei fehlender Konfiguration antwortet der Server mit HTTP 503.
-2. `POST /api/open-banking/import` mit `{"accountId":"KONTO_ID","from":"2026-12-01","to":"2026-12-31"}` liest den bei open-banking.io verfügbaren Auszug (maximal 10.000 Umsätze). Die Antwort nennt unter anderem neue Eingänge in `importedRows` und bereits bekannte in `duplicateRows`. Es entstehen noch keine Zahlungen.
+2. `POST /api/open-banking/import` mit `{"accountId":"KONTO_ID","from":"2026-12-01","to":"2026-12-31"}` liest den bei open-banking.io verfügbaren Auszug (maximal 10.000 Umsätze). Die Antwort nennt unter anderem neue Ein- und Ausgänge in `importedRows` und bereits bekannte in `duplicateRows`. Es entstehen noch keine Zahlungen.
 3. `GET /api/bank-reconciliation` liefert offene Rechnungen in `invoices` und bis zu 500 ungeklärte sowie 30 zuletzt bearbeitete Umsätze in `transactions`. Bei ungeklärten Umsätzen sind `payment` und `ignoredAt` leer. `suggestions` enthält mögliche Zuordnungen mit Begründung.
 4. Zum Bestätigen `POST /api/bank-reconciliation/{id}` mit der ERP-Umsatz-ID und `{"action":"MATCH","invoiceId":"RECHNUNGS_ID","grantSkonto":false}` senden. Das ERP übernimmt Betrag und Buchungsdatum. Bei bereits zugeordneten Umsätzen oder Überschreitung des offenen Betrags folgt HTTP 409. Alternativ sind `{"action":"IGNORE"}` und `{"action":"REOPEN"}` möglich.
+
+Der tägliche Serverlauf synchronisiert EUR-Konten vor den Mahnungen und bucht eindeutig referenzierte Voll- und Restzahlungen einschließlich gültigem Skonto. Auch ein manuell importierter Umsatz kann im nächsten Abrufzeitraum automatisch zugeordnet werden. `GET /api/bank-reconciliation` liefert unter `lastRun` den Status mit `finishedAt`, `running`, `imported`, `matched` und `error`. Vor dem ersten Lauf ist `lastRun` leer.
 
 Für dieselbe Bankbuchung nur einen Weg wählen. Manuelle Zahlungen, ELBA-Dateien und open-banking.io haben keine gemeinsame Umsatz-ID.
 
@@ -130,3 +132,15 @@ curl https://erp.example.com/api/invoices/RECHNUNGS_ID/pdf \
 ## Rückwärtskompatibilität
 
 Die bestehenden Endpunkte unter `/api` bleiben unverändert, damit die iOS-App weiterarbeitet. Neue optionale Felder und neue Endpunkte sind additive Änderungen. Breaking Changes werden künftig unter einem neuen Basispfad versioniert.
+
+## Kontoübersicht und Ausschlussregeln
+
+`GET /api/bank-transactions` liefert die importierten Umsätze, 50 pro Seite. Die Antwort enthält `total`, `page`, `pageSize`, EUR-Summen `incoming` und `outgoing` (negativ) und `transactions`. Der optionale Filter `account` entspricht dem Feld `accountKey` der Umsätze. Weitere Filter sind `from`, `to` (inklusive Buchungstage), `direction` (IN, OUT), `q`, `page` ab 1 und `status` (BOOKED, UNBOOKED, OPEN, EXCLUDED, IGNORED). UNBOOKED erfasst alle Umsätze ohne Zahlung, OPEN nur noch zu prüfende Eingänge. Ausgänge werden nicht als Rechnungszahlungen verbucht.
+
+Administratoren können Regeln mit `GET /api/bank-exclusions` abrufen und mit `POST /api/bank-exclusions` speichern. Beispiel für alle Konten:
+
+```json
+{"field":"TEXT","value":"Rücklagenkonto"}
+```
+
+`field` unterstützt TEXT und NAME für Teilstrings sowie IBAN für ein exaktes Gegenkonto. Optional begrenzt `accountKey` die Regel auf ein Konto. Bestehende und neue Treffer werden ausgeschlossen. `DELETE /api/bank-exclusions?id=REGEL_ID` entfernt eine Regel für künftige Importe. REOPEN über den Bankabgleich hebt einen einzelnen Ausschluss dauerhaft auf.
