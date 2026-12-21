@@ -64,3 +64,6 @@ next-env.d.ts
 
 # Prisma generated client
 /lib/generated/
+
+credentials.json
+open-banking.io-credentials*.json

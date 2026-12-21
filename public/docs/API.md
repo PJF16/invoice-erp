@@ -82,6 +82,41 @@ Ein Lieferschein mit `deliveryMethod: STOCK` bucht seine Positionen atomar aus d
 - Der Rechnungsstatus `PAID` bucht den gesamten offenen Restbetrag als Zahlung; `OPEN` entfernt alle Zahlungen.
 - `POST /api/invoices/{id}/remind` versendet eine Zahlungserinnerung nach den konfigurierten Vorlagen.
 
+Mit `POST /api/payments` kann die Integration die Rechnungsnummer verwenden. Der Betrag ist in EUR mit maximal zwei Nachkommastellen anzugeben.
+
+```json
+{
+  "invoiceNumber": "RE-2026/0042",
+  "amount": 59.90,
+  "date": "2026-12-10",
+  "method": "BANK_TRANSFER",
+  "reference": "Überweisung 123"
+}
+```
+
+Die Antwort enthält die aktualisierte Rechnung (HTTP 201). Bei Verwendung von `POST /api/invoices/{id}/payments` entfällt das Feld `invoiceNumber`. Jede Anfrage erfasst eine eigene Zahlung. Bei einem Verbindungsabbruch zuerst über `GET /api/invoices/{id}/payments` prüfen, ob die Zahlung bereits erfasst wurde.
+
+## Bankabgleich mit open-banking.io
+
+Administratoren verwalten den Zugang unter **Einstellungen → Open Banking**. Alternativ prüft `PUT /api/open-banking/settings` mit `credentials` (Inhalt der JSON-Datei als Zeichenkette) und optionalem `apiKey` den Zugang vor dem Speichern. Der Server gibt keine Schlüssel zurück. `DELETE /api/open-banking/settings` entfernt die gespeicherten Zugangsdaten. Eine vorhandene Serverkonfiguration wird wieder aktiv.
+
+Für die Starttermine verwendet derselbe PUT-Endpunkt einen separaten Request.
+
+```json
+{"accounts":[{"accountId":"KONTO_A","importFrom":"2026-10-01"},{"accountId":"KONTO_B","importFrom":null}]}
+```
+
+Der Import beginnt frühestens am angegebenen Buchungstag. Bei einem früheren `from` verkürzt das ERP den Zeitraum automatisch. Liegt auch `to` davor, antwortet es mit HTTP 400. `null` entfernt die Grenze. Nicht aufgeführte Konten und bereits importierte Umsätze bleiben unverändert.
+
+Die folgenden Aufrufe benötigen Rechnungsrechte. Das ERP verwendet serverseitig die konfigurierten Zugangsdaten. Für die ERP-API gilt weiterhin der persönliche ERP-Schlüssel.
+
+1. `GET /api/open-banking/accounts` liefert eine Liste mit `id`, `name`, `bank`, `iban`, `currency`, `importFrom` und `needsReconnect`. Bei fehlender Konfiguration antwortet der Server mit HTTP 503.
+2. `POST /api/open-banking/import` mit `{"accountId":"KONTO_ID","from":"2026-12-01","to":"2026-12-31"}` liest den bei open-banking.io verfügbaren Auszug (maximal 10.000 Umsätze). Die Antwort nennt unter anderem neue Eingänge in `importedRows` und bereits bekannte in `duplicateRows`. Es entstehen noch keine Zahlungen.
+3. `GET /api/bank-reconciliation` liefert offene Rechnungen in `invoices` und bis zu 500 ungeklärte sowie 30 zuletzt bearbeitete Umsätze in `transactions`. Bei ungeklärten Umsätzen sind `payment` und `ignoredAt` leer. `suggestions` enthält mögliche Zuordnungen mit Begründung.
+4. Zum Bestätigen `POST /api/bank-reconciliation/{id}` mit der ERP-Umsatz-ID und `{"action":"MATCH","invoiceId":"RECHNUNGS_ID","grantSkonto":false}` senden. Das ERP übernimmt Betrag und Buchungsdatum. Bei bereits zugeordneten Umsätzen oder Überschreitung des offenen Betrags folgt HTTP 409. Alternativ sind `{"action":"IGNORE"}` und `{"action":"REOPEN"}` möglich.
+
+Für dieselbe Bankbuchung nur einen Weg wählen. Manuelle Zahlungen, ELBA-Dateien und open-banking.io haben keine gemeinsame Umsatz-ID.
+
 ## Dateien und Exporte
 
 PDF-Endpunkte antworten mit `application/pdf`. `POST /api/export` liefert `application/zip` und enthält nur finalisierte Belege. Nachweise werden per `multipart/form-data` mit den Feldern `file`, `type` und optional `note` an `/api/invoices/{id}/evidences` gesendet; maximal 10 MB.

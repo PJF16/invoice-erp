@@ -259,7 +259,7 @@ export const deliveryNoteCancellationSchema = cancellationSchema.extend({
 });
 
 export const paymentSchema = z.object({
-  amount: z.number().gt(0, "Betrag muss größer als 0 sein").max(99_999_999),
+  amount: z.number().gt(0, "Betrag muss größer als 0 sein").max(99_999_999).multipleOf(0.01, "Bitte höchstens zwei Nachkommastellen angeben"),
   date: dateString,
   method: z.enum(["BANK_TRANSFER", "CASH", "CARD", "DIRECT_DEBIT", "PAYPAL", "OTHER"]).default("BANK_TRANSFER"),
   reference: optionalTrimmed,
@@ -490,3 +490,26 @@ export const apiKeySchema = z.object({
     z.iso.datetime().transform((value) => new Date(value)),
   ]).nullable().optional(),
 });
+
+export const paymentByNumberSchema = paymentSchema.extend({
+  invoiceNumber: z.string().trim().min(1, "Rechnungsnummer fehlt"),
+}).strict();
+
+export const openBankingImportSchema = z.object({
+  accountId: z.string().trim().min(1).max(256),
+  from: z.iso.date(),
+  to: z.iso.date(),
+}).strict().refine(({ from, to }) => from <= to, "Ungültiger Zeitraum");
+
+export const openBankingSettingsSchema = z.union([
+  z.object({
+    credentials: z.string().trim().min(1).max(65536),
+    apiKey: z.string().trim().max(4096).optional(),
+  }).strict(),
+  z.object({
+    accounts: z.array(z.object({
+      accountId: z.string().trim().min(1).max(256),
+      importFrom: z.iso.date().nullable(),
+    }).strict()).min(1).max(500),
+  }).strict(),
+]);

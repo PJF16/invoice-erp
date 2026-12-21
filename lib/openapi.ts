@@ -149,6 +149,14 @@ export const openApiDocument = {
     "/api/invoices/{id}/remind": path({ post: operation("Rechnungen", "Zahlungserinnerung senden", { parameters: [id] }) }),
     "/api/invoices/{id}/status": path({ post: operation("Rechnungen", "Zahlungsstatus ändern oder Stornorechnung erzeugen", { parameters: [id], body: "InvoiceStatusInput" }) }),
     "/api/invoices/{id}/pdf": path({ get: operation("Rechnungen", "Rechnung als PDF herunterladen", { parameters: [id], binary: "application/pdf" }) }),
+    "/api/payments": path({ post: operation("Zahlungen", "Zahlung per Rechnungsnummer erfassen", { body: "PaymentByNumber" }) }),
+    "/api/open-banking/settings": path({
+      put: operation("Bankabgleich", "Zugang prüfen und speichern oder Importbeginn je Konto ändern", { body: "OpenBankingSettings", admin: true }),
+      delete: operation("Bankabgleich", "Gespeicherte Zugangsdaten entfernen", { admin: true }),
+    }),
+    "/api/open-banking/accounts": path({ get: operation("Bankabgleich", "Verbundene Konten bei open-banking.io auflisten") }),
+    "/api/open-banking/import": path({ post: operation("Bankabgleich", "Gebuchte EUR-Eingänge zur Prüfung importieren", { body: "OpenBankingImport" }) }),
+    "/api/bank-reconciliation": path({ get: operation("Bankabgleich", "Bankumsätze mit Zuordnungsvorschlägen und offenen Rechnungen abrufen") }),
     "/api/invoices/{id}/payments": path({
       get: operation("Zahlungen", "Zahlungen einer Rechnung auflisten", { parameters: [id] }),
       post: operation("Zahlungen", "Zahlung erfassen", { parameters: [id], body: "PaymentInput" }),
@@ -249,7 +257,30 @@ export const openApiDocument = {
       OfferStatusInput: { type: "object", required: ["status"], properties: { status: { type: "string", enum: ["OPEN", "ACCEPTED", "REJECTED"] } } },
       InvoiceStatusInput: { type: "object", required: ["status"], properties: { status: { type: "string", enum: ["OPEN", "PAID", "CANCELED"], description: "CANCELED erzeugt immer eine verknüpfte Stornorechnung." } } },
       FinalizeInvoiceInput: { type: "object", properties: { acknowledgeUidWarning: { type: "boolean", default: false }, uidCheckOverrideReason: { type: ["string", "null"], minLength: 3, maxLength: 500 } } },
-      PaymentInput: { type: "object", required: ["amount", "date"], properties: { amount: { type: "number", exclusiveMinimum: 0 }, date: { type: "string", format: "date" }, method: { type: "string", enum: ["BANK_TRANSFER", "CASH", "CARD", "DIRECT_DEBIT", "PAYPAL", "OTHER"] }, reference: { type: ["string", "null"] }, note: { type: ["string", "null"] }, grantSkonto: { type: "boolean", default: false } } },
+      OpenBankingSettings: {
+        oneOf: [
+          { type: "object", required: ["credentials"], additionalProperties: false, properties: {
+            credentials: { type: "string", writeOnly: true, description: "Inhalt der JSON-Datei", maxLength: 65536 },
+            apiKey: { type: "string", writeOnly: true },
+          } },
+          { type: "object", required: ["accounts"], additionalProperties: false, properties: {
+            accounts: { type: "array", minItems: 1, maxItems: 500, items: {
+              type: "object", required: ["accountId", "importFrom"], additionalProperties: false,
+              properties: { accountId: { type: "string" }, importFrom: { type: ["string", "null"], format: "date" } },
+            } },
+          } },
+        ],
+      },
+      OpenBankingImport: {
+        type: "object", required: ["accountId", "from", "to"], additionalProperties: false,
+        properties: { accountId: { type: "string" }, from: { type: "string", format: "date" }, to: { type: "string", format: "date" } },
+      },
+      PaymentByNumber: {
+        allOf: [{ $ref: "#/components/schemas/PaymentInput" }, {
+          type: "object", required: ["invoiceNumber"], properties: { invoiceNumber: { type: "string" } },
+        }],
+      },
+      PaymentInput: { type: "object", required: ["amount", "date"], properties: { amount: { type: "number", exclusiveMinimum: 0, multipleOf: 0.01, maximum: 99999999 }, date: { type: "string", format: "date" }, method: { type: "string", enum: ["BANK_TRANSFER", "CASH", "CARD", "DIRECT_DEBIT", "PAYPAL", "OTHER"] }, reference: { type: ["string", "null"] }, note: { type: ["string", "null"] }, grantSkonto: { type: "boolean", default: false } } },
       BankReconciliationAction: {
         oneOf: [
           { type: "object", required: ["action", "invoiceId"], properties: { action: { const: "MATCH" }, invoiceId: { type: "string" }, grantSkonto: { type: "boolean", default: false } } },

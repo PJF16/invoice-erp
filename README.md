@@ -138,6 +138,13 @@ Authorization: Bearer ierp_...
 | `/api/invoices/{id}/send` | POST | Per E-Mail versenden (PDF-Anhang) |
 | `/api/invoices/{id}/pdf` | GET | PDF abrufen |
 | `/api/invoices/{id}/status` | POST | Bezahlt/Offen; `CANCELED` erzeugt eine Stornorechnung |
+| `/api/payments` | POST | Teil- oder Vollzahlung per Rechnungsnummer erfassen |
+| `/api/invoices/{id}/payments` | GET, POST | Zahlungen einer Rechnung abrufen oder erfassen |
+| `/api/open-banking/settings` | PUT, DELETE | Zugang und Importbeginn verwalten (nur Admin) |
+| `/api/open-banking/accounts` | GET | Verbundene Bankkonten auflisten |
+| `/api/open-banking/import` | POST | Gebuchte EUR-Eingänge eines Kontos importieren |
+| `/api/bank-reconciliation` | GET | Zahlungseingänge und Zuordnungsvorschläge abrufen |
+| `/api/bank-reconciliation/{id}` | POST | Umsatz zuordnen, ignorieren oder erneut prüfen |
 | `/api/invoices/{id}/remind` | POST | Zahlungserinnerung senden |
 | `/api/recurring-invoices`, `…/{id}` | GET, POST, PATCH, DELETE | Wiederkehrende Rechnungen |
 | `/api/recurring-invoices/{id}/run` | POST | Sofort eine Rechnung erzeugen |
@@ -150,3 +157,16 @@ Authorization: Bearer ierp_...
 
 Alle fachlichen Endpunkte erfordern eine angemeldete Session oder einen gültigen API-Schlüssel.
 `GET /api/openapi` ist absichtlich öffentlich, damit API-Werkzeuge die Spezifikation laden können.
+
+## open-banking.io einrichten
+
+1. Geschäftskonten bei open-banking.io verbinden und unter [Developers](https://open-banking.io/en/developers) die JSON-Datei mit dem privaten Schlüssel exportieren.
+2. Als Administrator unter **Einstellungen → Open Banking** die Datei auswählen. Falls der API-Schlüssel fehlt, diesen separat eintragen. **Zugang prüfen und speichern** ruft die Konten ab und speichert die Zugangsdaten bei Erfolg verschlüsselt. Alle Benutzer und API-Schlüssel mit Rechnungsrechten können die Kontoliste und importierte Eingänge sehen.
+3. Unter **Importbeginn je Konto** für jedes EUR-Konto bei Bedarf den frühesten Buchungstag eintragen und speichern. Der 01.10.2026 schließt den 1. Oktober ein. Ein leeres Feld hebt die Grenze auf. Änderungen betreffen nur neue Importe.
+4. Unter **Bankabgleich → Konten laden** das Konto auswählen, den Zeitraum prüfen und Eingänge abrufen. Die Anwendung liest den bei open-banking.io verfügbaren Datenstand. Bei Bedarf dort die Bankverbindung aktualisieren.
+
+Das ERP verschlüsselt die Zugangsdaten mit einem aus `OPEN_BANKING_ENCRYPTION_KEY` oder ersatzweise `AUTH_SECRET` abgeleiteten Schlüssel. Diesen Wert bei Sicherung und Wiederherstellung beibehalten. Nach einem Schlüsselwechsel die Zugangsdaten neu hinterlegen. Die Migration für die Bankeinstellungen läuft beim Docker-Start automatisch. Bei manueller Bereitstellung `npx prisma migrate deploy` und `npx prisma generate` ausführen.
+
+Optional bleibt `OPEN_BANKING_CREDENTIALS` als serverseitiger Dateipfad oder einzeiliges JSON verfügbar. Die Web-Konfiguration hat Vorrang. Beim Entfernen der gespeicherten Zugangsdaten wird eine bestehende Serverkonfiguration wieder aktiv. Die Starttermine bleiben erhalten.
+
+Der Import speichert nur gebuchte EUR-Eingänge. Wiederholte Abrufe desselben Kontos erkennen bereits importierte Umsatz-IDs. ELBA-Dateien verwenden andere Kennungen. Für denselben Zeitraum und dasselbe Konto nur eine Quelle verwenden. Beispiele für die REST-API stehen im [Integrationsleitfaden](public/docs/API.md).

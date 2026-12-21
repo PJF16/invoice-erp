@@ -42,6 +42,30 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
       await deletePayment(payment.id);
       assert.equal(Number((await prisma.invoice.findUniqueOrThrow({ where: { id: invoice.id } })).paidTotal), 60);
     });
+    await t.test("Bankumsatz nur einmal importieren und trotz paralleler Bestätigung nur einmal buchen", async () => {
+      const { bankEntry, saveStatement } = await import("../../lib/open-banking");
+      const { reconcileBankTransaction, getReconciliationData } = await import("../../lib/bank-reconciliation");
+      const invoice = await newInvoice();
+      const entry = bankEntry({
+        id: tag, currency: "EUR", amount: "60.00", creditDebitIndicator: "CRDT", status: "BOOK",
+        bookingDate: "2026-09-10", valueDate: null, remittanceInformation: invoice.number, referenceNumber: null,
+        debtorName: customer.name, debtorIban: null, note: null,
+      }, "account")!;
+      const rows = [{ ...entry, accountIban: null }];
+      const imports = await Promise.all([1, 2].map(() => saveStatement(rows, 1, user.id)));
+      assert.equal(imports.reduce((sum, item) => sum + item.importedRows, 0), 1);
+      const bank = await prisma.bankTransaction.findUniqueOrThrow({ where: { fingerprint: entry.fingerprint } });
+      const data = await getReconciliationData();
+      assert.equal(data.transactions.find((t) => t.id === bank.id)?.suggestions[0]?.invoiceId, invoice.id);
+      const results = await Promise.allSettled([1, 2].map(() => reconcileBankTransaction(bank.id, invoice.id, user.id)));
+      assert.equal(results.filter((item) => item.status === "fulfilled").length, 1);
+      const payment = await prisma.payment.findUniqueOrThrow({ where: { bankTransactionId: bank.id } });
+      assert.match(payment.note!, /open-banking/);
+      assert.equal(Number((await prisma.invoice.findUniqueOrThrow({ where: { id: invoice.id } })).paidTotal), 60);
+      await settleFully(invoice.id, user.id);
+      const other = await prisma.bankTransaction.create({ data: { ...entry, fingerprint: tag, importedById: user.id } });
+      await assert.rejects(reconcileBankTransaction(other.id, invoice.id, user.id), /offenen Betrag/);
+    });
     await t.test("mehrfaches Bezahlt-Markieren erzeugt nur eine Zahlung", async () => {
       const invoice = await newInvoice();
       await Promise.all(Array.from({ length: 5 }, () => settleFully(invoice.id, user.id)));

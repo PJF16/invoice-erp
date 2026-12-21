@@ -14,6 +14,7 @@
     "test:integration": "node --import tsx --test tests/integration/*.test.ts"
   },
   "dependencies": {
+    "@open-banking-io/client": "^2.1.0",
     "@prisma/adapter-pg": "^7.8.0",
     "@prisma/client": "^7.8.0",
     "archiver": "^8.0.0",

@@ -1,3 +1,5 @@
+import { OpenBankingSettingsForm } from "@/components/open-banking-settings-form";
+import { bankingSource } from "@/lib/open-banking";
 import { SettingsWorkspace } from "@/components/settings-workspace";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
@@ -16,11 +18,12 @@ export default async function SettingsPage() {
   if (session?.user.role !== "ADMIN") redirect("/");
 
   const today = new Date();
-  const [settings, rawBackupSettings, dailySequence, yearlySequence] = await Promise.all([
+  const [settings, rawBackupSettings, dailySequence, yearlySequence, bankSource] = await Promise.all([
     getSettings(),
     getBackupSettings(),
     prisma.invoiceDailySequence.findUnique({ where: { day: invoiceDayKey(today) } }),
     prisma.invoiceYearlySequence.findUnique({ where: { year: today.getFullYear() } }),
+    bankingSource(),
   ]);
   const backupSettings = publicBackupSettings(rawBackupSettings);
 
@@ -30,7 +33,7 @@ export default async function SettingsPage() {
       <p className="mb-6 text-sm text-gray-500">
         Firmendaten, Nummernkreise, E-Mail-Versand und automatische Backups.
       </p>
-      <SettingsWorkspace general={<SettingsForm
+      <SettingsWorkspace banking={<OpenBankingSettingsForm initialSource={bankSource} />} general={<SettingsForm
         settings={{
           name: settings.name,
           street: settings.street,

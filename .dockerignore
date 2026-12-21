@@ -3,3 +3,6 @@ node_modules
 .next
 .env*
 lib/generated
+
+credentials.json
+open-banking.io-credentials*.json

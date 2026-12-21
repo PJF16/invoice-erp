@@ -85,6 +85,12 @@ async function payableInvoice(tx: Tx, invoiceId: string) {
 async function recordPaymentTx(tx: Tx, invoiceId: string, input: PaymentInput, userId: string) {
   const invoice = await payableInvoice(tx, invoiceId);
   if (!Number.isFinite(input.amount) || input.amount <= 0) throw new ApiError(400, "Betrag muss größer als 0 sein");
+  if (input.bankTransactionId) {
+    const discount = input.grantSkonto ? skontoAmount(invoice) : Number(invoice.skontoGranted);
+    if (cents(input.amount) > cents(Number(invoice.grossTotal) - Number(invoice.paidTotal) - discount)) {
+      throw new ApiError(409, "Der Zahlungseingang übersteigt den offenen Betrag. Bitte Zuordnung prüfen.");
+    }
+  }
   if (input.grantSkonto !== undefined) {
     const skonto = input.grantSkonto ? skontoAmount(invoice) : 0;
     if (input.grantSkonto && skonto <= 0) throw new ApiError(400, "Für diese Rechnung ist kein Skonto hinterlegt");

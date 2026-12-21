@@ -18,7 +18,19 @@ type Suggestion = {
   grantSkonto: boolean;
 };
 
+type Account = {
+  id: string;
+  name: string;
+  bank: string;
+  iban: string | null;
+  currency: string;
+  needsReconnect: boolean;
+  importFrom: string | null;
+};
+
 type Transaction = {
+  source: string;
+  accountIban: string | null;
   id: string;
   bookingDate: string;
   amount: number;
@@ -50,14 +62,21 @@ type ImportResult = {
 
 export function BankReconciliation({ initialData }: Props) {
   const router = useRouter();
+  const [accounts, setAccounts] = useState<Account[] | null>(null);
+  const [accountId, setAccountId] = useState("");
+  const start = accounts?.find((a) => a.id === accountId)?.importFrom ?? "";
+  const [bankBusy, setBankBusy] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
-  const [selections, setSelections] = useState<Record<string, string>>(() =>
-    Object.fromEntries(initialData.transactions.map((row) => [row.id, row.suggestions[0]?.invoiceId ?? ""])),
-  );
+  const [selections, setSelections] = useState<Record<string, string>>({});
+
+  function selectedInvoice(row: Transaction) {
+    const selection = selections[row.id] ?? row.suggestions[0]?.invoiceId;
+    return initialData.invoices.some((invoice) => invoice.id === selection) ? selection : "";
+  }
 
   const unresolved = useMemo(
     () => initialData.transactions.filter((row) => !row.payment && !row.ignoredAt),
@@ -67,6 +86,29 @@ export function BankReconciliation({ initialData }: Props) {
     () => initialData.transactions.filter((row) => row.payment || row.ignoredAt).slice(0, 30),
     [initialData.transactions],
   );
+
+  async function loadBank(form?: FormData) {
+    setBankBusy(true);
+    setError(null);
+    setResult(null);
+    const response = form
+      ? await fetch("/api/open-banking/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(Object.fromEntries(form)),
+        })
+      : await fetch("/api/open-banking/accounts");
+    const data = await response.json().catch(() => null);
+    setBankBusy(false);
+    if (!response.ok || !data) {
+      setError(data?.error ?? "Bankdaten konnten nicht geladen werden.");
+    } else if (form) {
+      setResult(data);
+      router.refresh();
+    } else {
+      setAccounts(data);
+    }
+  }
 
   async function upload(event: React.FormEvent) {
     event.preventDefault();
@@ -92,7 +134,7 @@ export function BankReconciliation({ initialData }: Props) {
 
   async function act(id: string, action: "MATCH" | "IGNORE" | "REOPEN", grantSkonto = false) {
     const transaction = initialData.transactions.find((row) => row.id === id);
-    const invoiceId = selections[id] ?? transaction?.suggestions[0]?.invoiceId ?? "";
+    const invoiceId = transaction ? selectedInvoice(transaction) : "";
     if (action === "MATCH" && !invoiceId) {
       setError("Bitte zuerst eine Rechnung auswählen");
       return;
@@ -117,7 +159,41 @@ export function BankReconciliation({ initialData }: Props) {
   return (
     <div className="space-y-6">
       <section className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-        <h2 className="text-sm font-semibold">ELBA-CSV importieren</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold">open-banking.io</h2>
+          <button type="button" disabled={bankBusy || uploading} onClick={() => loadBank()}
+            className="rounded-lg border border-gray-300 px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-50">
+            {bankBusy && !accounts ? "Konten werden geladen …" : accounts ? "Konten neu laden" : "Konten laden"}
+          </button>
+        </div>
+        <p className="mt-1 text-xs text-gray-500">
+          Gebuchte EUR-Eingänge aus dem letzten verfügbaren Kontoauszug abrufen. Jede Zuordnung wird einzeln bestätigt.
+          Bitte denselben Zeitraum je Konto nur über eine Importquelle einlesen.
+        </p>
+        {accounts?.length === 0 && <p className="mt-3 text-sm">Keine Konten verbunden.</p>}
+        {accounts && accounts.length > 0 && (
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            void loadBank(new FormData(event.currentTarget));
+          }} className="mt-4 flex flex-wrap items-end gap-3 text-sm">
+            <label className="min-w-0 flex-auto">Konto
+              <select name="accountId" required value={accountId} onChange={(event) => setAccountId(event.target.value)} className="mt-1 block w-full rounded-lg border border-gray-300 bg-white p-2">
+                <option value="" disabled>Konto auswählen …</option>
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id} disabled={a.currency !== "EUR"}>
+                    {a.name} · {a.iban || a.id} · {a.currency}{a.needsReconnect ? " · Verbindung erneuern" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>Von<input type="date" name="from" key={accountId + start} min={start} defaultValue={start} required className="mt-1 block rounded-lg border border-gray-300 p-2" /></label>
+            <label>Bis<input type="date" name="to" min={start} required className="mt-1 block rounded-lg border border-gray-300 p-2" /></label>
+            <button disabled={bankBusy || uploading} className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50">
+              {bankBusy ? "Wird geladen …" : "Eingänge abrufen"}
+            </button>
+          </form>
+        )}
+        <h2 className="mt-5 border-t border-gray-200 pt-5 text-sm font-semibold">ELBA-CSV importieren</h2>
         <p className="mt-1 text-xs text-gray-500">
           Es werden ausschließlich positive Zahlungseingänge übernommen. Bereits importierte Buchungen erkennt das System automatisch.
         </p>
@@ -131,7 +207,7 @@ export function BankReconciliation({ initialData }: Props) {
           />
           <button
             type="submit"
-            disabled={!file || uploading}
+            disabled={!file || uploading || bankBusy}
             className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
           >
             {uploading ? "Wird abgeglichen …" : "Importieren und abgleichen"}
@@ -159,7 +235,7 @@ export function BankReconciliation({ initialData }: Props) {
         ) : (
           <div className="divide-y divide-gray-100">
             {unresolved.map((transaction) => {
-              const selectedInvoiceId = selections[transaction.id] ?? transaction.suggestions[0]?.invoiceId ?? "";
+              const selectedInvoiceId = selectedInvoice(transaction);
               const suggestion = transaction.suggestions.find((item) => item.invoiceId === selectedInvoiceId);
               return (
                 <div key={transaction.id} className="grid gap-4 p-5 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,0.9fr)]">
@@ -168,6 +244,9 @@ export function BankReconciliation({ initialData }: Props) {
                       <span className="text-lg font-semibold tabular-nums">{eur.format(transaction.amount)}</span>
                       <span className="text-xs text-gray-500">gebucht am {formatDate(transaction.bookingDate)}</span>
                     </div>
+                    <p className="mt-1 text-xs text-gray-500">
+                      {transaction.source === "OPEN_BANKING" ? "open-banking.io" : "ELBA"} {transaction.accountIban}
+                    </p>
                     <p className="mt-2 font-medium">{transaction.counterpartyName ?? "Auftraggeber nicht erkannt"}</p>
                     {transaction.paymentReference && <p className="mt-1 break-words text-sm text-gray-700">{transaction.paymentReference}</p>}
                     {transaction.counterpartyIban && <p className="mt-1 text-xs text-gray-400">IBAN {transaction.counterpartyIban}</p>}

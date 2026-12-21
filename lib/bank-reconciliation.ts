@@ -340,6 +340,7 @@ export async function reconcileBankTransaction(
   });
   if (!transaction) throw new ApiError(404, "Bankumsatz nicht gefunden");
   if (transaction.payment) throw new ApiError(409, "Bankumsatz wurde bereits zugeordnet");
+  if (transaction.ignoredAt) throw new ApiError(409, "Bitte den ignorierten Umsatz zuerst wieder öffnen");
   if (transaction.amount.toNumber() <= 0) throw new ApiError(400, "Nur Zahlungseingänge können zugeordnet werden");
   if (transaction.currency !== "EUR") throw new ApiError(400, "Derzeit können nur EUR-Zahlungen zugeordnet werden");
   return recordPayment(invoiceId, {
@@ -347,8 +348,8 @@ export async function reconcileBankTransaction(
     date: transaction.bookingDate,
     method: "BANK_TRANSFER",
     reference: transaction.paymentReference ?? transaction.description.slice(0, 500),
-    note: "Aus ELBA-CSV abgeglichen",
-    grantSkonto,
+    note: transaction.source === "OPEN_BANKING" ? "Über open-banking.io abgeglichen" : "Aus ELBA-CSV abgeglichen",
+    grantSkonto: grantSkonto || undefined,
     bankTransactionId,
   }, userId);
 }
@@ -391,6 +392,8 @@ export async function getReconciliationData() {
     })),
     transactions: transactions.map((transaction) => ({
       id: transaction.id,
+      source: transaction.source,
+      accountIban: transaction.accountIban,
       bookingDate: transaction.bookingDate.toISOString(),
       amount: Number(transaction.amount),
       currency: transaction.currency,

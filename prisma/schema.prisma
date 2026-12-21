@@ -802,3 +802,13 @@ model Movement {
   @@index([warehouseId, createdAt])
   @@index([customerId, billingStatus])
 }
+
+model OpenBankingSettings {
+  id                   String @id @default("singleton")
+  credentialsEncrypted String
+}
+
+model OpenBankingAccount {
+  accountId  String   @id
+  importFrom DateTime @db.Date
+}
