@@ -88,6 +88,9 @@ export async function renderInvoicePdf(
       ["Rechnungsdatum:", dateFmt.format(invoice.issueDate)],
       ["Fällig am:", dateFmt.format(invoice.dueDate)],
     ];
+    if (invoice.recipientCorrectedAt) {
+      meta.push([`Berichtigung ${invoice.recipientRevision} vom:`, dateFmt.format(invoice.recipientCorrectedAt)]);
+    }
     if (invoice.servicePeriodStart && invoice.servicePeriodEnd) {
       meta.push([
         "Leistungszeitraum:",

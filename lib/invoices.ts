@@ -375,19 +375,7 @@ export async function finalizeInvoiceTx(
 
     let vatVerification = null;
     if (assessment.requiresValidUid) {
-      const normalized = invoice.customer.uid
-        ? normalizeVatId(invoice.customer.uid, invoice.customer.countryCode)
-        : null;
-      vatVerification = normalized
-        ? await tx.vatVerification.findFirst({
-            where: {
-              customerId: invoice.customerId,
-              countryCode: normalized.countryCode,
-              vatNumber: normalized.vatNumber,
-            },
-            orderBy: { checkedAt: "desc" },
-          })
-        : null;
+      vatVerification = await latestVatVerification(tx, invoice.customerId, invoice.customer.uid, invoice.customer.countryCode);
       if (vatVerification?.status !== "VALID" && !options.acknowledgeUidWarning) {
         const state = vatVerification?.status === "INVALID"
           ? "Die letzte VIES-Prüfung war ungültig."
@@ -572,5 +560,64 @@ export async function createStornoInvoice(invoiceId: string, userId: string) {
 
     await tx.invoice.update({ where: { id: invoiceId }, data: { status: "CANCELED" } });
     return storno;
+  });
+}
+
+async function latestVatVerification(tx: Tx, customerId: string, uid: string | null, countryCode: string) {
+  if (!uid) return null;
+  return tx.vatVerification.findFirst({
+    where: { customerId, ...normalizeVatId(uid, countryCode) },
+    orderBy: { checkedAt: "desc" },
+  });
+}
+
+export async function correctInvoiceRecipient(
+  invoiceId: string,
+  input: { revision: number; customerName: string; customerAddress: string; customerUid: string | null },
+  userId: string,
+) {
+  return prisma.$transaction(async (tx) => {
+    await lockInvoice(tx, invoiceId);
+    const invoice = await tx.invoice.findUnique({ where: { id: invoiceId } });
+    if (!invoice) throw new ApiError(404, "Rechnung nicht gefunden");
+    if (!invoice.number || invoice.type !== "INVOICE" || !["OPEN", "SENT", "PAID"].includes(invoice.status)) {
+      throw new ApiError(409, "Dieser Beleg kann nicht berichtigt werden.");
+    }
+    if (invoice.recipientRevision !== input.revision) {
+      throw new ApiError(409, "Die Empfängerdaten wurden inzwischen geändert. Bitte Seite neu laden.");
+    }
+    const { customerName, customerAddress, customerUid, vatVerificationId, uidCheckOverrideReason } = invoice;
+    if (customerAddress && !input.customerAddress) throw new ApiError(400, "Die Anschrift darf nicht entfernt werden.");
+    const uidChanged = customerUid !== input.customerUid;
+    if (!uidChanged && customerName === input.customerName && customerAddress === input.customerAddress) {
+      throw new ApiError(400, "Keine Änderungen vorhanden.");
+    }
+    const requiresUid = invoice.taxTreatment === "REVERSE_CHARGE" || invoice.taxTreatment === "INTRA_EU_SUPPLY";
+    const verification = uidChanged && requiresUid
+      ? await latestVatVerification(tx, invoice.customerId, input.customerUid, invoice.customerCountryCode)
+      : null;
+    if (uidChanged && requiresUid && verification?.status !== "VALID") {
+      throw new ApiError(409, "Bitte die neue UID zuerst beim Kunden erfolgreich über VIES prüfen.");
+    }
+
+    const changedAt = new Date();
+    await tx.invoiceRecipientHistory.create({
+      data: {
+        invoiceId, revision: input.revision, customerName, customerAddress, customerUid,
+        vatVerificationId, uidCheckOverrideReason, changedAt, changedById: userId,
+      },
+    });
+    return tx.invoice.update({
+      where: { id: invoiceId },
+      data: {
+        customerName: input.customerName,
+        customerAddress: input.customerAddress,
+        customerUid: input.customerUid,
+        recipientRevision: { increment: 1 },
+        recipientCorrectedAt: changedAt,
+        ...(uidChanged && { vatVerificationId: verification?.id ?? null, uidCheckOverrideReason: null }),
+      },
+      select: { recipientRevision: true },
+    });
   });
 }

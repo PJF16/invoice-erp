@@ -387,6 +387,9 @@ model Invoice {
   customerUid            String?
   customerCountryCode    String            @default("AT")
   customerType           CustomerType      @default(BUSINESS)
+  recipientRevision      Int               @default(0)
+  recipientCorrectedAt   DateTime?
+  recipientHistory       InvoiceRecipientHistory[]
   issuerSnapshot         Json?
   issueDate              DateTime
   dueDate                DateTime
@@ -428,6 +431,22 @@ model Invoice {
   @@unique([recurringInvoiceId, recurringPeriod])
   @@index([status, issueDate])
   @@index([recurringDeliveryState, recurringDeliveryRetryAt])
+}
+
+// Stand vor einer Empfängerkorrektur, einschließlich des damaligen UID-Nachweises.
+model InvoiceRecipientHistory {
+  invoiceId              String
+  invoice                Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  revision               Int
+  customerName           String
+  customerAddress        String
+  customerUid            String?
+  vatVerificationId      String?
+  uidCheckOverrideReason String?
+  changedAt              DateTime
+  changedById            String
+
+  @@id([invoiceId, revision])
 }
 
 model MailEvent {

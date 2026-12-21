@@ -1,3 +1,4 @@
+import { InvoiceRecipientEditor } from "@/components/invoice-recipient";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
@@ -19,6 +20,7 @@ export default async function InvoiceDetailPage({ params }: { params: Promise<{ 
     include: {
       lines: { orderBy: { position: "asc" } },
       customer: true,
+      recipientHistory: { orderBy: { revision: "desc" } },
       payments: { orderBy: { date: "asc" } },
       recurringInvoice: { select: { id: true, name: true } },
       sourceOffer: { select: { id: true, number: true } },
@@ -39,7 +41,13 @@ export default async function InvoiceDetailPage({ params }: { params: Promise<{ 
   const deadline = skontoDeadline(invoice);
 
   const badge = INVOICE_STATUS_LABELS[invoice.status];
-  const customerName = invoice.customerName || invoice.customer.name;
+  const draft = invoice.status === "DRAFT";
+  const customerName = draft ? invoice.customer.name : invoice.customerName;
+  const customerUid = draft ? invoice.customer.uid : invoice.customerUid;
+  const customerAddress = draft
+    ? [invoice.customer.street, `${invoice.customer.zip} ${invoice.customer.city}`.trim(), invoice.customer.country]
+        .filter(Boolean).join("\n")
+    : invoice.customerAddress;
   const hasThirdCountryServiceExportMismatch =
     invoice.status !== "DRAFT" &&
     invoice.taxTreatment === "EXPORT" &&
@@ -133,14 +141,25 @@ export default async function InvoiceDetailPage({ params }: { params: Promise<{ 
         <section className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
           <h2 className="mb-2 text-sm font-semibold">Empfänger</h2>
           <p className="text-sm font-medium">{customerName}</p>
-          <p className="text-sm whitespace-pre-line text-gray-500">
-            {invoice.customerAddress ||
-              [invoice.customer.street, `${invoice.customer.zip} ${invoice.customer.city}`.trim(), invoice.customer.country]
-                .filter(Boolean)
-                .join("\n")}
-          </p>
-          {(invoice.customerUid ?? invoice.customer.uid) && (
-            <p className="mt-1 text-sm text-gray-500">UID: {invoice.customerUid ?? invoice.customer.uid}</p>
+          <p className="text-sm whitespace-pre-line text-gray-500">{customerAddress}</p>
+          {customerUid && <p className="mt-1 text-sm text-gray-500">UID: {customerUid}</p>}
+          {draft && <Link href="/customers" className="mt-3 inline-block text-sm text-blue-600 hover:underline">Kundendaten bearbeiten</Link>}
+          {showPayments && invoice.number && (
+            <InvoiceRecipientEditor key={invoice.recipientRevision} id={id} revision={invoice.recipientRevision}
+              name={customerName} address={customerAddress} uid={customerUid} currentUid={invoice.customer.uid} />
+          )}
+          {invoice.recipientHistory.length > 0 && (
+            <details className="mt-3 text-xs text-gray-600">
+              <summary className="cursor-pointer">Frühere Empfängerdaten ({invoice.recipientHistory.length})</summary>
+              {invoice.recipientHistory.map(entry => (
+                <div key={entry.revision} className="mt-2 border-t border-gray-200 pt-2">
+                  <p className="font-medium">Vor Berichtigung {entry.revision + 1} vom {formatDate(entry.changedAt)}</p>
+                  <p>{entry.customerName}</p>
+                  <p className="whitespace-pre-line">{entry.customerAddress}</p>
+                  <p>UID: {entry.customerUid || "–"}</p>
+                </div>
+              ))}
+            </details>
           )}
         </section>
         <section className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">

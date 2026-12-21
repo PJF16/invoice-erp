@@ -8,7 +8,7 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
   process.env.DATABASE_URL = database;
   const { prisma } = await import("../../lib/prisma");
   const { bookMovement } = await import("../../lib/movements");
-  const { createDraftInvoice, finalizeInvoice, createStornoInvoice } = await import("../../lib/invoices");
+  const { createDraftInvoice, finalizeInvoice, createStornoInvoice, correctInvoiceRecipient } = await import("../../lib/invoices");
   const { recordPayment, settleFully, deletePayment } = await import("../../lib/payments");
   const { generateInvoiceFromTemplate } = await import("../../lib/recurring");
   const { retryPendingRecurringDeliveries, sendInvoiceEmail } = await import("../../lib/mailer");
@@ -23,6 +23,53 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
   const base = { customerId: customer.id, issueDate: new Date("2026-09-01"), dueDate: new Date("2026-09-15"), deliveryDate: new Date("2026-09-01"), servicePeriodStart: new Date("2026-09-01"), servicePeriodEnd: new Date("2026-09-30"), taxTreatment: "STANDARD" as const, lines: [{ description: "Wartung", quantity: 1, unit: "Monat", unitPrice: 100, taxRate: 20, supplyKind: "SERVICE" as const }] };
   const newInvoice = async () => { const draft = await createDraftInvoice(base); return finalizeInvoice(draft.id, user.id); };
   try {
+    await t.test("Empfänger berichtigen, Vorgänger sichern und parallele Änderungen abweisen", async () => {
+      const draft = await createDraftInvoice(base);
+      const input = { revision: 0, customerName: "Test GmbH", customerAddress: "Testweg 1\n1010 Wien", customerUid: "ATU12345678" };
+      const correct = () => correctInvoiceRecipient(draft.id, input, user.id);
+      await assert.rejects(correct(), /nicht berichtigt/);
+      const invoice = await finalizeInvoice(draft.id, user.id);
+      const results = await Promise.allSettled([correct(), correct()]);
+      assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+      await assert.rejects(correct(), /inzwischen geändert/);
+      const updated = await prisma.invoice.findUniqueOrThrow({
+        where: { id: draft.id }, include: { recipientHistory: true, customer: true, lines: true },
+      });
+      assert.equal(updated.recipientHistory.length, 1);
+      assert.equal(updated.recipientHistory[0].customerName, customer.name);
+      assert.equal(updated.recipientHistory[0].changedById, user.id);
+      assert.equal(updated.customerUid, input.customerUid);
+      assert.equal(updated.customer.uid, null);
+      assert.equal(updated.number, invoice.number);
+      assert.equal(Number(updated.grossTotal), 120);
+      const { renderInvoicePdf } = await import("../../lib/invoice-pdf");
+      const { getSettings } = await import("../../lib/settings");
+      assert.ok((await renderInvoicePdf(updated, await getSettings())).length > 1000);
+      await settleFully(invoice.id, user.id);
+      await correctInvoiceRecipient(invoice.id, { ...input, revision: 1, customerName: "Test AG" }, user.id);
+      const paid = await prisma.invoice.findUniqueOrThrow({ where: { id: invoice.id } });
+      assert.equal(paid.status, "PAID");
+      assert.equal(Number(paid.paidTotal), 120);
+      const storno = await createStornoInvoice(invoice.id, user.id);
+      assert.equal(storno.customerName, "Test AG");
+      await assert.rejects(correct(), /nicht berichtigt/);
+      await assert.rejects(correctInvoiceRecipient(storno.id, input, user.id), /nicht berichtigt/);
+    });
+    await t.test("Reverse Charge übernimmt nur den Nachweis der korrigierten UID", async () => {
+      const company = await prisma.customer.create({ data: { name: tag, countryCode: "DE", customerType: "BUSINESS" } });
+      const draft = await createDraftInvoice({ ...base, customerId: company.id, taxTreatment: "REVERSE_CHARGE" });
+      const invoice = await finalizeInvoice(draft.id, user.id, { acknowledgeUidWarning: true });
+      const verification = await prisma.vatVerification.create({
+        data: { customerId: company.id, countryCode: "DE", vatNumber: "123456789", status: "VALID" },
+      });
+      const input = { revision: 0, customerName: company.name, customerAddress: "Berlin", customerUid: "DE987654321" };
+      await assert.rejects(correctInvoiceRecipient(invoice.id, input, user.id), /VIES/);
+      await correctInvoiceRecipient(invoice.id, { ...input, customerUid: "DE123456789" }, user.id);
+      const updated = await prisma.invoice.findUniqueOrThrow({ where: { id: invoice.id }, include: { recipientHistory: true } });
+      assert.equal(updated.vatVerificationId, verification.id);
+      assert.equal(updated.uidCheckOverrideReason, null);
+      assert.ok(updated.recipientHistory[0].uidCheckOverrideReason);
+    });
     await t.test("gleichzeitige erstmalige Eingänge gehen nicht verloren", async () => {
       await Promise.all(Array.from({ length: 10 }, () => bookMovement({ ...movementInput, type: "IN", quantity: 1 })));
       assert.equal((await prisma.stock.findUniqueOrThrow({ where: { itemId_warehouseId: { itemId: item.id, warehouseId: warehouse.id } } })).quantity, 10);

@@ -513,3 +513,13 @@ export const openBankingSettingsSchema = z.union([
     }).strict()).min(1).max(500),
   }).strict(),
 ]);
+
+export const invoiceRecipientSchema = z.strictObject({
+  revision: z.number("Ungültige Version").int("Ungültige Version").nonnegative("Ungültige Version"),
+  customerName: z.string("Name fehlt").trim().min(1, "Name fehlt").max(250, "Name zu lang")
+    .regex(/^[^\r\n]+$/, "Der Name muss einzeilig sein"),
+  customerAddress: z.string("Anschrift fehlt").trim().max(500, "Anschrift zu lang")
+    .refine(value => value.split("\n").length <= 8, "Maximal acht Adresszeilen"),
+  customerUid: z.string("Ungültige UID").trim().max(50, "UID zu lang")
+    .regex(/^[^\r\n]*$/, "Die UID muss einzeilig sein").transform(value => value || null),
+});
