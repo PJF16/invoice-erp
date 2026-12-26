@@ -12,3 +12,17 @@ export function addInterval(date: Date, interval: RecurringInterval): Date {
   d.setUTCDate(day === sourceLastDay ? lastDay : Math.min(day, lastDay));
   return d;
 }
+
+// Geschäftstage als UTC-Mitternacht darstellen. So bleibt ein Kalendertag
+// auch an den beiden Tagen der Zeitumstellung genau einen Zählschritt lang.
+const viennaDay = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Vienna" });
+
+export function businessDay(date = new Date()) {
+  return new Date(viennaDay.format(date));
+}
+
+export function addDays(day: Date, count: number) {
+  const result = new Date(day);
+  result.setUTCDate(result.getUTCDate() + count);
+  return result;
+}

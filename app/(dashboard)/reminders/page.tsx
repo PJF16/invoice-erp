@@ -3,8 +3,8 @@ import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { eur, formatDate } from "@/lib/format";
 import { getSettings, isSmtpConfigured } from "@/lib/settings";
-import { overdueWhere, daysOverdue } from "@/lib/reminders";
-import { ReminderButton } from "@/components/reminder-button";
+import { canReviewReminder, overdueWhere, daysOverdue } from "@/lib/reminders";
+import { ReminderButton, ReminderReview } from "@/components/reminder-button";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +13,13 @@ export default async function RemindersPage() {
     prisma.invoice.findMany({
       where: overdueWhere(),
       orderBy: { dueDate: "asc" },
-      include: { customer: { select: { name: true, email: true } } },
+      include: {
+        customer: { select: { name: true, email: true } },
+        mailEvents: {
+          where: { kind: "REMINDER", reminderStage: { not: null }, status: { in: ["PENDING", "FAILED", "PARTIALLY_REJECTED"] } },
+          select: { id: true, status: true, createdAt: true, recipient: true, reminderStage: true },
+        },
+      },
     }),
     getSettings(),
   ]);
@@ -77,6 +83,7 @@ export default async function RemindersPage() {
               </tr>
             )}
             {overdue.map((inv) => {
+              const event = inv.mailEvents.find((e) => e.reminderStage === inv.reminderCount + 1);
               const days = daysOverdue(inv.dueDate);
               return (
                 <tr key={inv.id} className="border-b border-gray-100 last:border-0 hover:bg-gray-50">
@@ -99,12 +106,17 @@ export default async function RemindersPage() {
                       : `${inv.reminderCount}× gemahnt${inv.lastReminderAt ? `, zuletzt ${formatDate(inv.lastReminderAt)}` : ""}`}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <ReminderButton
-                      invoiceId={inv.id}
-                      number={inv.number!}
-                      customerEmail={inv.customer.email}
-                      smtpConfigured={smtp}
-                    />
+                    {event ? (canReviewReminder(event) ? (
+                      <ReminderReview invoiceId={inv.id} eventId={event.id} recipient={event.recipient}
+                        createdAt={event.createdAt.toLocaleString("de-AT", { timeZone: "Europe/Vienna" })} />
+                    ) : "Versand läuft") : inv.lastReminderAt && daysOverdue(inv.lastReminderAt) === 0 ? "Heute gemahnt" : (
+                      <ReminderButton
+                        invoiceId={inv.id}
+                        number={inv.number!}
+                        customerEmail={inv.customer.email}
+                        smtpConfigured={smtp}
+                      />
+                    )}
                   </td>
                 </tr>
               );

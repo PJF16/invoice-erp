@@ -3,6 +3,7 @@ import { applyBankExclusions, cleanIban, insertBankRows } from "@/lib/bank-exclu
 import { createHash } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { ApiError } from "@/lib/api-helpers";
+import { businessDay } from "@/lib/dates";
 import { openAmount, recordPayment, skontoAmount, skontoDeadline } from "@/lib/payments";
 
 const MAX_CSV_ROWS = 10_000;
@@ -187,7 +188,7 @@ export function suggestMatches(
   invoices: MatchCandidate[],
 ): MatchSuggestion[] {
   if (transaction.amount <= 0) return [];
-  const day = transaction.bookingDate.toISOString().slice(0, 10);
+  const day = businessDay(transaction.bookingDate).toISOString().slice(0, 10);
   let references = 0;
   const suggestions = invoices.flatMap((invoice): MatchSuggestion[] => {
     if (!invoice.number) return [];
@@ -202,8 +203,8 @@ export function suggestMatches(
     const exactAmount = cents(transaction.amount) === cents(open);
     const partialAmount = transaction.amount > 0 && cents(transaction.amount) < cents(open);
     const deadline = skontoDeadline(invoice);
-    const discounted = Math.round((Number(invoice.grossTotal) - skontoAmount(invoice) - Number(invoice.paidTotal)) * 100) / 100;
-    const afterIssue = day >= invoice.issueDate.toISOString().slice(0, 10);
+    const discounted = openAmount({ ...invoice, skontoGranted: skontoAmount(invoice) });
+    const afterIssue = day >= businessDay(invoice.issueDate).toISOString().slice(0, 10);
     const skontoMatch =
       invoice.skontoGranted === 0 &&
       deadline !== null &&

@@ -93,6 +93,7 @@ type MonitoredMailContext = {
   invoiceId?: string;
   deliveryNoteId?: string;
   exportRunId?: string;
+  reservedReminder?: { id: string; stage: number };
 };
 
 type MailResult = {
@@ -141,7 +142,7 @@ function classifyMailError(error: MailError): MailErrorCategory {
  * angesprochene SMTP-Server die Mail angenommen hat, nicht dass sie gelesen wurde.
  */
 export async function sendMonitoredMail(context: MonitoredMailContext, options: Mail.Options) {
-  const event = await prisma.mailEvent.create({
+  const event = context.reservedReminder ?? await prisma.mailEvent.create({
     data: {
       kind: context.kind,
       recipient: context.recipient,
@@ -160,9 +161,12 @@ export async function sendMonitoredMail(context: MonitoredMailContext, options: 
     const error = (unknownError instanceof Error ? unknownError : new Error(String(unknownError))) as MailError;
     const errorCategory = classifyMailError(error);
     await prisma.mailEvent.update({
-      where: { id: event.id },
+      where: { id: event.id, status: "PENDING" },
       data: {
         status: errorCategory === "RECIPIENT_REJECTED" ? "REJECTED" : "FAILED",
+        // Bei unklarem SMTP-Ausgang die Mahnstufe bis zur Prüfung sperren.
+        reminderStage: ["CONFIGURATION", "AUTHENTICATION", "RECIPIENT_REJECTED", "SERVER"].includes(errorCategory)
+          || ["ECONNREFUSED", "ENOTFOUND"].includes(error.code ?? "") ? null : undefined,
         rejected: addresses(error.rejected),
         smtpResponse: error.response,
         errorCategory,
@@ -184,17 +188,24 @@ export async function sendMonitoredMail(context: MonitoredMailContext, options: 
         : "REJECTED"
       : "ACCEPTED";
 
+  const completedAt = new Date();
+  const delivered = status === "ACCEPTED" || status === "SIMULATED";
+  // Versandnachweis und Mahnzähler werden gemeinsam festgeschrieben.
   await prisma.mailEvent.update({
-    where: { id: event.id },
+    where: { id: event.id, status: "PENDING" },
     data: {
       status,
+      reminderStage: status === "REJECTED" ? null : undefined,
+      invoice: context.reservedReminder && delivered ? {
+        update: { reminderCount: context.reservedReminder.stage, lastReminderAt: completedAt },
+      } : undefined,
       accepted,
       rejected,
       messageId: result.messageId,
       smtpResponse: result.response ?? (process.env.SMTP_JSON === "1" ? "Testtransport (kein SMTP-Versand)" : undefined),
       errorCategory: rejected.length > 0 ? "RECIPIENT_REJECTED" : undefined,
       errorMessage: rejected.length > 0 ? `${rejected.length} Empfänger vom Mailserver abgelehnt` : undefined,
-      completedAt: new Date(),
+      completedAt,
     },
   });
 

@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { eur, formatDate, formatTaxRate, INVOICE_STATUS_LABELS } from "@/lib/format";
 import { TAX_NOTES, TAX_TREATMENT_LABELS } from "@/lib/invoices";
+import { businessDay } from "@/lib/dates";
 import { skontoDeadline } from "@/lib/payments";
 import { InvoiceActions } from "@/components/invoice-actions";
 import { InvoicePayments } from "@/components/invoice-payments";
@@ -248,11 +249,13 @@ export default async function InvoiceDetailPage({ params }: { params: Promise<{ 
 
       {showPayments && (
         <InvoicePayments
+          key={invoice.paidTotal.toString() + "/" + invoice.skontoGranted.toString()}
           invoiceId={invoice.id}
           grossTotal={Number(invoice.grossTotal)}
           paidTotal={Number(invoice.paidTotal)}
           skontoGranted={Number(invoice.skontoGranted)}
           skontoPercent={invoice.skontoPercent}
+          issueDay={businessDay(invoice.issueDate).toISOString().slice(0, 10)}
           skontoDeadline={deadline ? deadline.toISOString() : null}
           status={invoice.status}
           payments={invoice.payments.map((p) => ({

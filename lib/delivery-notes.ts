@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { ApiError } from "@/lib/api-helpers";
-import { bookMovementTx } from "@/lib/movements";
+import { bookMovementTx, compareStock } from "@/lib/movements";
 import { assignDeliveryNoteNumberTx } from "@/lib/document-numbers";
 import type { DeliveryMethod } from "@/lib/generated/prisma/enums";
 
@@ -47,7 +47,7 @@ export async function createDeliveryNote(input: DeliveryNoteInput, userId: strin
     });
 
     const positionedLines = input.lines.map((line, index) => ({ ...line, position: index + 1 }));
-    const bookingOrder = [...positionedLines].sort((a, b) => `${a.warehouseId ?? ""}:${a.itemId}`.localeCompare(`${b.warehouseId ?? ""}:${b.itemId}`));
+    const bookingOrder = [...positionedLines].sort(compareStock);
     for (const line of bookingOrder) {
       const item = await tx.item.findUnique({ where: { id: line.itemId } });
       if (!item) throw new ApiError(404, "Artikel nicht gefunden");
@@ -135,7 +135,8 @@ export async function cancelDeliveryNote(
     });
 
     const now = new Date();
-    for (const selection of selections) {
+    const bookingOrder = [...selections].sort((a, b) => compareStock(byId.get(a.lineId)!, byId.get(b.lineId)!));
+    for (const selection of bookingOrder) {
       const line = byId.get(selection.lineId)!;
       const newCanceledQuantity = line.canceledQuantity + selection.quantity;
       const fullyCanceled = newCanceledQuantity === line.quantity;

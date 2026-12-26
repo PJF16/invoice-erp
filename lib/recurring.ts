@@ -3,7 +3,7 @@ import { createDraftInvoiceTx, finalizeInvoiceTx, type LineInput } from "@/lib/i
 import { deliverRecurringInvoice, retryPendingRecurringDeliveries } from "@/lib/mailer";
 import { getSettings } from "@/lib/settings";
 import { ApiError } from "@/lib/api-helpers";
-import { addInterval } from "@/lib/dates";
+import { addInterval, addDays, businessDay } from "@/lib/dates";
 import { adjustedUnitPrice } from "@/lib/document-totals";
 
 /**
@@ -25,14 +25,15 @@ export async function generateInvoiceFromTemplate(templateId: string, userId: st
       customer: true,
     },
   });
-  if (!template) throw new Error("Vorlage nicht gefunden");
+  if (!template) throw new ApiError(404, "Vorlage nicht gefunden");
+  if (expectedRun && !template.active) throw new ApiError(409, "Die Vorlage wurde deaktiviert");
   if (template.lines.length === 0) throw new Error(`Vorlage „${template.name}" hat keine Positionen`);
 
   if (template.nextRun.getTime() !== observed.getTime()) throw new ApiError(409, "Diese Abrechnungsperiode wurde bereits verarbeitet. Bitte die Seite aktualisieren.");
   const settings = await getSettings(tx);
-  const now = new Date();
+  const now = businessDay();
   const periodStart = template.nextRun;
-  const periodEnd = new Date(addInterval(periodStart, template.interval).getTime() - 86_400_000);
+  const periodEnd = addDays(addInterval(periodStart, template.interval), -1);
 
   const lines: LineInput[] = template.lines.map((line) => {
     if (line.softwareItem) {
@@ -62,12 +63,12 @@ export async function generateInvoiceFromTemplate(templateId: string, userId: st
     };
   });
 
-  const dueDate = new Date(now);
-  dueDate.setDate(dueDate.getDate() + (template.customer.paymentDays ?? settings.paymentDays));
+  const dueDate = addDays(now, template.customer.paymentDays ?? settings.paymentDays);
   const draft = await createDraftInvoiceTx(tx, {
     customerId: template.customerId,
     issueDate: now,
     dueDate,
+    deliveryDate: lines.some((line) => line.supplyKind === "GOODS") ? periodStart : null,
     servicePeriodStart: periodStart,
     servicePeriodEnd: periodEnd,
     taxTreatment: template.taxTreatment,

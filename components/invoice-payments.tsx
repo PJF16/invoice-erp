@@ -2,9 +2,11 @@
 
 import { safeFetch as fetch } from "@/lib/client-fetch";
 
+import { openAmount, skontoAmount as calculateSkonto } from "@/lib/payment-amounts";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { eur, formatDate, toDateInput, PAYMENT_METHOD_LABELS } from "@/lib/format";
+import { businessDay } from "@/lib/dates";
+import { eur, formatDate, PAYMENT_METHOD_LABELS } from "@/lib/format";
 
 type Payment = {
   id: string;
@@ -22,6 +24,7 @@ type Props = {
   skontoGranted: number;
   skontoPercent: number;
   skontoDeadline: string | null;
+  issueDay: string;
   status: string;
   payments: Payment[];
 };
@@ -35,18 +38,19 @@ export function InvoicePayments({
   skontoGranted,
   skontoPercent,
   skontoDeadline,
+  issueDay,
   status,
   payments,
 }: Props) {
   const router = useRouter();
-  const open = Math.round((grossTotal - paidTotal - skontoGranted) * 100) / 100;
-  const skontoActive = skontoPercent > 0;
-  const skontoAmount = Math.round(grossTotal * skontoPercent) / 100;
+  const open = openAmount({ grossTotal, paidTotal, skontoGranted });
+  const skontoActive = skontoPercent > 0 && skontoDeadline !== null;
+  const skontoAmount = calculateSkonto({ grossTotal, skontoPercent });
+  const [date, setDate] = useState(() => businessDay().toISOString().slice(0, 10));
   const withinSkonto =
-    skontoActive && skontoGranted === 0 && skontoDeadline !== null && new Date(skontoDeadline) >= new Date();
+    skontoActive && skontoGranted === 0 && skontoDeadline !== null && date >= issueDay && date <= skontoDeadline.slice(0, 10);
 
   const [amount, setAmount] = useState(open > 0 ? open.toFixed(2) : "");
-  const [date, setDate] = useState(toDateInput(new Date()));
   const [method, setMethod] = useState("BANK_TRANSFER");
   const [reference, setReference] = useState("");
   const [note, setNote] = useState("");
@@ -75,7 +79,7 @@ export function InvoicePayments({
         method,
         reference: reference || null,
         note: note || null,
-        grantSkonto,
+        grantSkonto: withinSkonto && grantSkonto,
       }),
     });
     setLoading(false);
@@ -132,8 +136,8 @@ export function InvoicePayments({
         <p className="mt-3 rounded-lg bg-blue-50 p-3 text-xs text-blue-800">
           Skonto: {skontoPercent}% ({eur.format(skontoAmount)})
           {skontoDeadline && <> bei Zahlung bis {formatDate(skontoDeadline)}</>} — Zahlbetrag mit Skonto{" "}
-          <span className="font-semibold">{eur.format(Math.round((grossTotal - skontoAmount) * 100) / 100)}</span>
-          {!withinSkonto && skontoGranted === 0 && <> (Skontofrist abgelaufen)</>}
+          <span className="font-semibold">{eur.format(openAmount({ grossTotal, paidTotal, skontoGranted: skontoAmount }))}</span>
+          {!withinSkonto && skontoGranted === 0 && <> (Zahlungsdatum außerhalb der Skontofrist)</>}
         </p>
       )}
 
@@ -189,7 +193,13 @@ export function InvoicePayments({
             </div>
             <div>
               <label className={label}>Datum</label>
-              <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={input} />
+              <input type="date" value={date} onChange={(e) => {
+                setDate(e.target.value);
+                if (grantSkonto) {
+                  setGrantSkonto(false);
+                  setAmount(open.toFixed(2));
+                }
+              }} className={input} />
             </div>
             <div>
               <label className={label}>Zahlungsart</label>
@@ -224,7 +234,7 @@ export function InvoicePayments({
                 onChange={(e) => {
                   const on = e.target.checked;
                   setGrantSkonto(on);
-                  const rest = Math.round((grossTotal - paidTotal - (on ? skontoAmount : 0)) * 100) / 100;
+                  const rest = openAmount({ grossTotal, paidTotal, skontoGranted: on ? skontoAmount : 0 });
                   setAmount(rest > 0 ? rest.toFixed(2) : "0.00");
                 }}
               />

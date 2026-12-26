@@ -204,6 +204,9 @@ export function RecurringForm({ data, initial }: { data: FormData; initial?: Rec
           <div>
             <label className={label}>Nächste Ausführung *</label>
             <input type="date" required value={nextRun} onChange={(e) => setNextRun(e.target.value)} className={`${input} mt-1`} />
+            {lines.some((line) => line.supplyKind === "GOODS") && (
+              <p className="mt-1 text-xs text-gray-600">Bei Waren gilt der Periodenbeginn als Lieferdatum.</p>
+            )}
           </div>
           <div className="flex flex-col justify-end gap-2 pb-1">
             <label className="flex items-center gap-2 text-sm">

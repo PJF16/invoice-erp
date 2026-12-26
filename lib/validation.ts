@@ -119,7 +119,7 @@ export const softwareItemSchema = z.object({
 
 const documentLineSchema = z.object({
   description: z.string().trim().min(1, "Bezeichnung ist erforderlich"),
-  quantity: z.number().positive("Menge muss größer als 0 sein"),
+  quantity: z.number().min(0.01, "Menge muss mindestens 0,01 betragen"),
   unit: z.string().trim().min(1).default("Stk"),
   unitPrice: money,
   taxRate: taxRate.default(20),
@@ -275,7 +275,7 @@ export const recurringLineSchema = z
     priceAdjustmentType: z.enum(["ABSOLUTE", "PERCENTAGE"]).default("ABSOLUTE"),
     priceAdjustmentValue: z.number().min(0, "Aufschlag oder Rabatt darf nicht negativ sein").max(99_999_999).default(0),
     priceAdjustmentIsDiscount: z.boolean().default(false),
-    quantity: z.number().positive("Menge muss größer als 0 sein"),
+    quantity: z.number().min(0.01, "Menge muss mindestens 0,01 betragen"),
     unit: z.string().trim().default("Stk"),
     taxRate: taxRate.default(20),
     supplyKind: supplyKind.default("SERVICE"),
@@ -541,3 +541,8 @@ export const bankFilterSchema = z.object({
   to: z.union([z.literal(""), z.iso.date()]).default(""),
   page: z.coerce.number().int().min(1).max(1000000).default(1),
 }).refine(({ from, to }) => !from || !to || from <= to, "Ungültiger Zeitraum");
+
+export const reminderReviewSchema = z.object({
+  eventId: z.string().min(1),
+  accepted: z.boolean(),
+});

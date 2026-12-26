@@ -28,7 +28,7 @@ export default async function NewInvoicePage({
     loadInvoiceFormData(),
     hasMovementRequest
       ? prisma.movement.findMany({
-          where: { id: { in: movementIds } },
+          where: { id: { in: movementIds }, deliveryNoteLine: null },
           include: { item: true, customer: true },
         })
       : [],

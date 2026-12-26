@@ -5,6 +5,14 @@ import type { Prisma } from "@/lib/generated/prisma/client";
 
 export type Tx = Prisma.TransactionClient;
 
+type StockReference = { warehouseId?: string | null; itemId?: string | null };
+
+// Dieselbe Sperrreihenfolge für alle mehrzeiligen Belege und Rückbuchungen.
+export function compareStock(a: StockReference, b: StockReference) {
+  const warehouse = (a.warehouseId ?? "").localeCompare(b.warehouseId ?? "");
+  return warehouse || (a.itemId ?? "").localeCompare(b.itemId ?? "");
+}
+
 type BookMovementInput = {
   itemId: string;
   warehouseId: string;

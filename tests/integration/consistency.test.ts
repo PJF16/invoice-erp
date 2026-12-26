@@ -546,5 +546,115 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
       assert.equal(invoices.length, 9);
       assert.equal(await prisma.mailEvent.count({ where: { invoiceId: { in: invoices.map(({ id }) => id) }, status: "SIMULATED" } }), 9);
     });
+    await t.test("Skonto bleibt bei Teilzahlungen erhalten und gilt bis zum letzten Kalendertag", async () => {
+      for (const [price, first, rest, discount] of [[100, 40, 58, 2], [106.75, 104.61, 0, 2.14]]) {
+        const draft = await createDraftInvoice({ ...base, lines: [{ ...base.lines[0], unitPrice: price, taxRate: 0 }] });
+        await prisma.invoice.update({ where: { id: draft.id }, data: { skontoPercent: 2, skontoDays: 7 } });
+        const invoice = await finalizeInvoice(draft.id, user.id);
+        const input = { amount: first, grantSkonto: true, method: "BANK_TRANSFER" as const };
+        await assert.rejects(recordPayment(invoice.id, { ...input, date: new Date("2026-09-09") }, user.id), /Skontofrist/);
+        const date = new Date("2026-09-08T21:59Z");
+        let paid = await recordPayment(invoice.id, { ...input, date }, user.id);
+        if (rest) paid = await recordPayment(invoice.id, { ...input, date, grantSkonto: false, amount: rest }, user.id);
+        assert.equal(Number(paid.skontoGranted), discount);
+        assert.equal(paid.status, "PAID");
+      }
+    });
+    await t.test("Nullrechnung wird ohne Zahlung abgeschlossen und nie gemahnt", async () => {
+      const { sendReminderEmail } = await import("../../lib/reminders");
+      const draft = await createDraftInvoice({ ...base, lines: [{ ...base.lines[0], unitPrice: 0 }] });
+      const invoice = await finalizeInvoice(draft.id, user.id);
+      assert.equal(invoice.status, "PAID");
+      assert.equal((await settleFully(invoice.id, user.id)).status, "PAID");
+      assert.equal(await prisma.payment.count({ where: { invoiceId: invoice.id } }), 0);
+      await assert.rejects(sendReminderEmail(invoice.id), /bezahlt/);
+    });
+    await t.test("Lieferschein kann auch nach Teilstorno nur über seine Restmenge abgerechnet werden", async () => {
+      const { cancelDeliveryNote } = await import("../../lib/delivery-notes");
+      await bookMovement({ ...movementInput, type: "IN", quantity: 3 });
+      const line = { ...base.lines[0], itemId: item.id, warehouseId: warehouse.id, quantity: 3 };
+      const note = await createDeliveryNote({ customerId: customer.id, deliveryMethod: "STOCK", lines: [line] }, user.id);
+      const source = note.lines[0];
+      const direct = { ...base, lines: [{ ...line, sourceMovementId: source.movementId }] };
+      await assert.rejects(createDraftInvoice(direct), /Lieferschein/);
+      await cancelDeliveryNote(note.id, user.id, "Rückgabe", [{ lineId: source.id, quantity: 1 }]);
+      await assert.rejects(createDraftInvoice(direct), /Lieferschein/);
+      const linked = { ...line, sourceDeliveryNoteLineId: source.id };
+      await assert.rejects(createDraftInvoice({ ...base, lines: [linked] }), /Menge/);
+      const draft = await createDraftInvoice({ ...base, lines: [{ ...linked, quantity: 2 }] });
+      await finalizeInvoice(draft.id, user.id);
+      await assert.rejects(createDraftInvoice(direct), /Lieferschein/);
+    });
+    await t.test("Gegenläufige Artikelreihenfolge bei Rechnung und Storno erhält beide Bestände", async () => {
+      const lines: (typeof base.lines[number] & { itemId: string; warehouseId: string })[] = [];
+      for (const name of ["A", "B"]) {
+        const article = await prisma.item.create({ data: { name: name + tag } });
+        await bookMovement({ ...movementInput, type: "IN", itemId: article.id, quantity: 2 });
+        lines.push({ ...base.lines[0], itemId: article.id, warehouseId: warehouse.id });
+      }
+      const drafts = await Promise.all([lines, [...lines].reverse()].map((positions) => createDraftInvoice({ ...base, lines: positions })));
+      const invoices = await Promise.all(drafts.map((draft) => finalizeInvoice(draft.id, user.id)));
+      const quantities = async () => (await prisma.stock.findMany({
+        where: { warehouseId: warehouse.id, itemId: { in: lines.map((line) => line.itemId) } },
+      })).map((row) => row.quantity);
+      assert.deepEqual(await quantities(), [0, 0]);
+      await Promise.all(invoices.map((invoice) => createStornoInvoice(invoice.id, user.id)));
+      assert.deepEqual(await quantities(), [2, 2]);
+    });
+    await t.test("Warenabo übernimmt Periodenbeginn, deaktivierte Vorlage stoppt den Scheduler", async () => {
+      const template = await prisma.recurringInvoice.create({ data: {
+        name: "Waren", customerId: customer.id, nextRun: new Date("2026-09-01"), active: false, autoSend: false,
+        lines: { create: { position: 1, description: "Ware", supplyKind: "GOODS", quantity: 1, unitPrice: 10 } },
+      } });
+      await assert.rejects(generateInvoiceFromTemplate(template.id, user.id, template.nextRun), /deaktiviert/);
+      await prisma.recurringInvoice.update({ where: { id: template.id }, data: { active: true } });
+      const { invoice } = await generateInvoiceFromTemplate(template.id, user.id, template.nextRun);
+      assert.deepEqual(invoice.deliveryDate, template.nextRun);
+    });
+    await t.test("Parallelversand, unklarer Versand und noch nicht fällige Mahnungen", async () => {
+      process.env.SMTP_JSON = "1";
+      const { sendReminderEmail, reviewReminder, runAutoReminders } = await import("../../lib/reminders");
+      const { businessDay, addDays } = await import("../../lib/dates");
+      const recipient = tag + "@example.invalid";
+      const client = await prisma.customer.create({ data: { name: tag, email: recipient } });
+      const make = async (days: number) => {
+        const dueDate = addDays(businessDay(), -days);
+        const draft = await createDraftInvoice({ ...base, issueDate: dueDate, dueDate, customerId: client.id });
+        return finalizeInvoice(draft.id, user.id);
+      };
+      await assert.rejects(sendReminderEmail((await make(0)).id), /überfällige/);
+      const invoice = await make(7);
+      const settings = await prisma.companySettings.findUniqueOrThrow({ where: { id: "singleton" } });
+      await prisma.companySettings.update({ where: { id: settings.id }, data: { autoReminders: true, reminderDays: 7 } });
+      try {
+        const attempts = await Promise.allSettled(Array.from({ length: 4 }, () => sendReminderEmail(invoice.id, 0)));
+        assert.equal(attempts.filter((a) => a.status === "fulfilled").length, 1);
+        assert.equal(await prisma.mailEvent.count({ where: { invoiceId: invoice.id, status: "SIMULATED" } }), 1);
+        assert.equal((await prisma.invoice.findUniqueOrThrow({ where: { id: invoice.id } })).reminderCount, 1);
+        await assert.rejects(sendReminderEmail(invoice.id), /Heute/);
+        const blocked = await make(10);
+        const event = await prisma.mailEvent.create({ data: { invoiceId: blocked.id, kind: "REMINDER", recipient, subject: "Test", reminderStage: 1 } });
+        await assert.rejects(sendReminderEmail(blocked.id, 0), /ungeklärt/);
+        await assert.rejects(reviewReminder(blocked.id, event.id, false, user.id), /läuft/);
+        await prisma.mailEvent.update({ where: { id: event.id }, data: { createdAt: addDays(businessDay(), -1) } });
+        await reviewReminder(blocked.id, event.id, false, user.id);
+        await assert.rejects(reviewReminder(blocked.id, event.id, true, user.id), /geprüft/);
+        assert.equal((await sendReminderEmail(blocked.id, 0)).reminderCount, 1);
+        const confirmed = await make(10);
+        const failed = await prisma.mailEvent.create({ data: {
+          invoiceId: confirmed.id, kind: "REMINDER", status: "FAILED", recipient, subject: "Test", reminderStage: 1,
+        } });
+        await reviewReminder(confirmed.id, failed.id, true, user.id);
+        assert.equal((await prisma.invoice.findUniqueOrThrow({ where: { id: confirmed.id } })).reminderCount, 1);
+        await assert.rejects(sendReminderEmail(confirmed.id), /Heute/);
+        const due = await make(7);
+        const early = await make(6);
+        await runAutoReminders();
+        assert.equal((await prisma.invoice.findUniqueOrThrow({ where: { id: due.id } })).reminderCount, 1);
+        assert.equal((await prisma.invoice.findUniqueOrThrow({ where: { id: early.id } })).reminderCount, 0);
+      } finally {
+        await prisma.companySettings.update({ where: { id: settings.id }, data: { autoReminders: settings.autoReminders, reminderDays: settings.reminderDays } });
+      }
+    });
   } finally { await prisma.$disconnect(); }
 });

@@ -1,38 +1,19 @@
+import { businessDay } from "@/lib/dates";
+import { openAmount, skontoAmount, skontoDeadline } from "@/lib/payment-amounts";
 import { prisma } from "@/lib/prisma";
 import { lockInvoice } from "@/lib/locks";
 import { ApiError } from "@/lib/api-helpers";
-import type { Prisma } from "@/lib/generated/prisma/client";
+import { Prisma } from "@/lib/generated/prisma/client";
 import type { PaymentMethod } from "@/lib/generated/prisma/enums";
+
+export { openAmount, skontoAmount, skontoDeadline };
 
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
-const cents = (n: number) => Math.round(n * 100);
-
-/** Skontobetrag einer Rechnung (0, wenn kein Skonto hinterlegt). */
-export function skontoAmount(invoice: { grossTotal: Prisma.Decimal | number; skontoPercent: number }) {
-  return round2((Number(invoice.grossTotal) * invoice.skontoPercent) / 100);
-}
-
-/** Skonto-Frist (Rechnungsdatum + skontoDays) oder null, wenn kein Skonto aktiv. */
-export function skontoDeadline(invoice: { issueDate: Date; skontoPercent: number; skontoDays: number }) {
-  if (invoice.skontoPercent <= 0 || invoice.skontoDays <= 0) return null;
-  return new Date(invoice.issueDate.getTime() + invoice.skontoDays * 86_400_000);
-}
-
-/** Noch offener Restbetrag: Brutto − bereits gezahlt − gewährtes Skonto. */
-export function openAmount(invoice: {
-  grossTotal: Prisma.Decimal | number;
-  paidTotal: Prisma.Decimal | number;
-  skontoGranted: Prisma.Decimal | number;
-}) {
-  return round2(Number(invoice.grossTotal) - Number(invoice.paidTotal) - Number(invoice.skontoGranted));
-}
-
 /**
  * Setzt paidTotal sowie — sofern nicht Entwurf/storniert — Status und paidAt
- * anhand der erfassten Zahlungen (zzgl. gewährtem Skonto) neu. Einziger Ort,
- * der den Bezahlt-Status einer Rechnung schreibt.
+ * anhand der erfassten Zahlungen (zzgl. gewährtem Skonto) neu. Nullrechnungen sind bereits
+ * bei der Finalisierung ausgeglichen.
  */
 async function recomputeInvoiceSettlement(tx: Tx, invoiceId: string) {
   const invoice = await tx.invoice.findUnique({
@@ -41,19 +22,19 @@ async function recomputeInvoiceSettlement(tx: Tx, invoiceId: string) {
   });
   if (!invoice) throw new ApiError(404, "Rechnung nicht gefunden");
 
-  const paidSum = round2(invoice.payments.reduce((sum, p) => sum + Number(p.amount), 0));
-  const settled = round2(paidSum + Number(invoice.skontoGranted));
-  const gross = Number(invoice.grossTotal);
+  const paidSum = invoice.payments.reduce((sum, p) => sum.plus(p.amount), new Prisma.Decimal(0));
+  const settled = paidSum.plus(invoice.skontoGranted);
+  const gross = new Prisma.Decimal(invoice.grossTotal);
 
   const data: Prisma.InvoiceUpdateInput = { paidTotal: paidSum };
   if (invoice.status !== "DRAFT" && invoice.status !== "CANCELED") {
-    if (gross > 0 && cents(settled) >= cents(gross)) {
+    if (gross.gte(0) && settled.gte(gross)) {
       const lastDate = invoice.payments.reduce<Date | null>(
         (max, p) => (!max || p.date > max ? p.date : max),
         null,
       );
       data.status = "PAID";
-      data.paidAt = lastDate ?? new Date();
+      data.paidAt = lastDate ?? invoice.paidAt ?? invoice.issueDate;
     } else {
       data.status = invoice.sentAt ? "SENT" : "OPEN";
       data.paidAt = null;
@@ -88,13 +69,22 @@ async function recordPaymentTx(tx: Tx, invoiceId: string, input: PaymentInput, u
   const invoice = await payableInvoice(tx, invoiceId);
   if (!Number.isFinite(input.amount) || input.amount <= 0) throw new ApiError(400, "Betrag muss größer als 0 sein");
   if (!userId && !input.automatic) throw new ApiError(400, "Benutzer fehlt");
-  const discount = input.grantSkonto ? skontoAmount(invoice) : Number(invoice.skontoGranted);
-  const remaining = cents(Number(invoice.grossTotal) - Number(invoice.paidTotal) - discount);
-  if (invoice.status === "PAID" || cents(input.amount) > remaining) {
+  const grant = input.grantSkonto && Number(invoice.skontoGranted) === 0;
+  if (grant) {
+    const deadline = skontoDeadline(invoice);
+    const day = businessDay(input.date);
+    if (!deadline || skontoAmount(invoice) <= 0) throw new ApiError(400, "Für diese Rechnung ist kein Skonto hinterlegt");
+    if (day < businessDay(invoice.issueDate) || day > deadline) {
+      throw new ApiError(400, "Das Zahlungsdatum liegt außerhalb der Skontofrist");
+    }
+  }
+  const discount = grant ? skontoAmount(invoice) : invoice.skontoGranted;
+  const remaining = openAmount({ ...invoice, skontoGranted: discount });
+  if (invoice.status === "PAID" || input.amount > remaining) {
     throw new ApiError(409, "Die Zahlung übersteigt den offenen Betrag. Bitte Zuordnung prüfen.");
   }
   if (input.bankTransactionId) {
-    if (input.automatic && (cents(input.amount) !== remaining || !["OPEN", "SENT"].includes(invoice.status))) {
+    if (input.automatic && (input.amount !== remaining || !["OPEN", "SENT"].includes(invoice.status))) {
       throw new ApiError(409, "Offener Betrag hat sich geändert");
     }
     if (input.automatic) {
@@ -112,10 +102,8 @@ async function recordPaymentTx(tx: Tx, invoiceId: string, input: PaymentInput, u
     });
     if (!claimed.count) throw new ApiError(409, "Bankumsatz bereits bearbeitet");
   }
-  if (input.grantSkonto !== undefined) {
-    const skonto = input.grantSkonto ? skontoAmount(invoice) : 0;
-    if (input.grantSkonto && skonto <= 0) throw new ApiError(400, "Für diese Rechnung ist kein Skonto hinterlegt");
-    await tx.invoice.update({ where: { id: invoiceId }, data: { skontoGranted: skonto } });
+  if (grant) {
+    await tx.invoice.update({ where: { id: invoiceId }, data: { skontoGranted: discount } });
   }
   await tx.payment.create({ data: {
     invoiceId, amount: input.amount, date: input.date, method: input.method,

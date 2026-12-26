@@ -459,6 +459,7 @@ model MailEvent {
   invoiceId     String?
   deliveryNote  DeliveryNote?      @relation(fields: [deliveryNoteId], references: [id], onDelete: SetNull)
   deliveryNoteId String?
+  reminderStage Int?
   exportRunId   String?            @unique
   messageId     String?
   accepted      String[]           @default([])
@@ -472,6 +473,7 @@ model MailEvent {
 
   @@index([createdAt])
   @@index([status, createdAt])
+  @@unique([invoiceId, reminderStage])
   @@index([invoiceId, createdAt])
   @@index([deliveryNoteId, createdAt])
 }

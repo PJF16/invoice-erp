@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { ApiError } from "@/lib/api-helpers";
-import { bookMovementTx, type Tx } from "@/lib/movements";
+import { bookMovementTx, compareStock, type Tx } from "@/lib/movements";
 import { getSettings } from "@/lib/settings";
 import { lockInvoice } from "@/lib/locks";
 import { assignInvoiceNumberTx } from "@/lib/document-numbers";
@@ -72,12 +72,13 @@ async function validateSourceMovements(tx: Tx, input: CreateInvoiceInput) {
   }
   if (sourceIds.length === 0) return sourceIds;
 
-  const movements = await tx.movement.findMany({ where: { id: { in: sourceIds } } });
+  const movements = await tx.movement.findMany({ where: { id: { in: sourceIds } }, include: { deliveryNoteLine: { select: { id: true } } } });
   const byId = new Map(movements.map((movement) => [movement.id, movement]));
   for (const line of input.lines) {
     if (!line.sourceMovementId) continue;
     const movement = byId.get(line.sourceMovementId);
     if (!movement) throw new ApiError(404, "Kundenübergabe nicht gefunden");
+    if (movement.deliveryNoteLine) throw new ApiError(400, "Keine direkte Kundenübergabe. Lieferscheinpositionen bitte über den Lieferschein verrechnen.");
     if (
       movement.type !== "OUT" ||
       movement.customerId !== input.customerId ||
@@ -114,13 +115,16 @@ async function validateSourceDeliveryLines(tx: Tx, input: CreateInvoiceInput) {
   if (sourceIds.length === 0) return [];
   const deliveryLines = await tx.deliveryNoteLine.findMany({
     where: { id: { in: sourceIds } },
-    include: { deliveryNote: true },
+    include: { deliveryNote: true, movement: { select: { billingStatus: true, invoiceLine: { select: { id: true } } } } },
   });
   const byId = new Map(deliveryLines.map((line) => [line.id, line]));
   for (const line of input.lines) {
     if (!line.sourceDeliveryNoteLineId) continue;
     const source = byId.get(line.sourceDeliveryNoteLineId);
     if (!source) throw new ApiError(404, "Kundenübergabe nicht gefunden");
+    if (source.movement && (source.movement.billingStatus !== "PENDING" || source.movement.invoiceLine)) {
+      throw new ApiError(409, "Die Lagerbewegung ist bereits verrechnet oder storniert");
+    }
     if (source.deliveryNote.status !== "ACTIVE" || source.deliveryNote.customerId !== input.customerId || source.billingStatus !== "PENDING") {
       throw new ApiError(400, "Die Kundenübergabe ist nicht mehr zur Verrechnung verfügbar");
     }
@@ -345,6 +349,10 @@ export async function finalizeInvoiceTx(
     if (invoice.servicePeriodStart && invoice.servicePeriodEnd && invoice.servicePeriodEnd < invoice.servicePeriodStart) {
       throw new ApiError(400, "Das Ende des Leistungszeitraums darf nicht vor dem Beginn liegen");
     }
+    if (invoice.lines.some((line) => Number(line.quantity) <= 0)) throw new ApiError(400, "Menge muss mindestens 0,01 betragen");
+    if (await tx.movement.count({ where: { deliveryNoteLine: { isNot: null }, invoiceLine: { invoiceId } } })) {
+      throw new ApiError(409, "Bitte die Lagerbewegung im Entwurf durch die zugehörige Lieferscheinposition ersetzen");
+    }
     const supplyKinds = invoice.lines.map((line) => line.supplyKind);
     const hasGoods = supplyKinds.includes("GOODS");
     const hasServices = supplyKinds.some((kind) => kind === "SERVICE" || kind === "ELECTRONIC_SERVICE");
@@ -400,7 +408,7 @@ export async function finalizeInvoiceTx(
       invoice.taxTreatment === "STANDARD",
     );
 
-    for (const line of lines) {
+    for (const line of [...lines].sort(compareStock)) {
       if (!line.storedLineNet.equals(line.lineNet)) {
         await tx.invoiceLine.update({ where: { id: line.id }, data: { lineNet: line.lineNet } });
       }
@@ -427,7 +435,8 @@ export async function finalizeInvoiceTx(
       where: { id: invoiceId },
       data: {
         number,
-        status: "OPEN",
+        status: grossTotal === 0 ? "PAID" : "OPEN",
+        paidAt: grossTotal === 0 ? invoice.issueDate : null,
         issuerSnapshot,
         netTotal,
         taxTotal,
@@ -473,7 +482,7 @@ export async function createStornoInvoice(invoiceId: string, userId: string) {
     const number = await assignInvoiceNumberTx(tx, now);
     const breakdown = invoiceTaxBreakdown(invoice);
 
-    for (const line of invoice.lines) {
+    for (const line of [...invoice.lines].sort(compareStock)) {
       if (line.sourceDeliveryNoteLineId) {
         const source = await tx.deliveryNoteLine.update({
           where: { id: line.sourceDeliveryNoteLineId },
