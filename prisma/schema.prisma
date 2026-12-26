@@ -301,6 +301,7 @@ model InvoiceYearlySequence {
 }
 
 model Customer {
+  synnexSubscriptions SynnexSubscription[]
   id                  String             @id @default(cuid())
   customerNumber      String?            @unique
   name                String
@@ -356,6 +357,7 @@ model PortalSession {
 }
 
 model SoftwareItem {
+  synnexSubscriptions SynnexSubscription[]
   id             String                 @id @default(cuid())
   name           String
   description    String?
@@ -871,4 +873,30 @@ model BankExclusionRule {
   createdAt  DateTime @default(now())
 
   @@unique([accountKey, field, value])
+}
+
+model SynnexSubscription {
+  id                 String @id @default(cuid())
+  account            String
+  externalId         String
+  externalCustomer   String
+  customerName       String
+  product            String
+  sku                String
+  quantity           Int
+  status             String
+  cycle              String
+  term               String
+  ends               DateTime?
+  renew              Boolean?
+  reportedCost       String?
+  importedAt         DateTime
+  present            Boolean @default(true)
+  customerId         String?
+  customer           Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  softwareItemId     String?
+  softwareItem       SoftwareItem? @relation(fields: [softwareItemId], references: [id], onDelete: SetNull)
+  purchasePrice      Decimal? @db.Decimal(10, 2)
+  updatedAt          DateTime @updatedAt
+  @@unique([account, externalId])
 }

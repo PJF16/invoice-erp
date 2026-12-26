@@ -546,3 +546,23 @@ export const reminderReviewSchema = z.object({
   eventId: z.string().min(1),
   accepted: z.boolean(),
 });
+
+export const synnexActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("sync") }),
+  z.object({
+    action: z.literal("map"),
+    id: z.string().min(1),
+    version: z.iso.datetime(),
+    customerId: z.string().min(1).nullable(),
+    softwareItemId: z.string().min(1).nullable(),
+    purchasePrice: z.number().min(0).max(99999999.99).multipleOf(0.01).nullable(),
+  }),
+  z.object({
+    action: z.enum(["template", "draft"]),
+    id: z.string().min(1),
+    quantity: z.number().int().positive(),
+    customerId: z.string().min(1),
+    softwareItemId: z.string().min(1),
+    interval: z.enum(["MONTHLY", "YEARLY", "QUARTERLY"]),
+  }),
+]);

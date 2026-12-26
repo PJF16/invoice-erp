@@ -57,6 +57,7 @@ export function NavLinks({ isAdmin, modules }: { isAdmin: boolean; modules: Modu
         {
           title: "Verwaltung",
           links: [
+            { href: "/synnex", label: "TD SYNNEX" },
             { href: "/settings", label: "Einstellungen" },
             { href: "/users", label: "Benutzer" },
           ],

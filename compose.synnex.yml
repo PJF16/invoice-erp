@@ -1,0 +1,19 @@
+name: invoice-erp-synnex-test
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: synnex
+      POSTGRES_PASSWORD: local_test_only
+      POSTGRES_DB: synnex_test
+    ports:
+      - "127.0.0.1:55439:5432"
+    volumes:
+      - synnex_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U synnex -d synnex_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+volumes:
+  synnex_data:

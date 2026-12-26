@@ -188,3 +188,47 @@ Auch manuelle Abrufe können unmittelbar Zahlungen auslösen. Bewusst wieder ge�
 Unter **Rechnungen → Kontoübersicht** sind importierte Umsätze beider Richtungen sichtbar. Für ältere Ausgänge den gewünschten Zeitraum erneut über die bisherige Quelle einlesen. Über die Filter lassen sich einzelne Konten, Zeiträume, Ein- und Ausgänge, Buchungsstatus und Text eingrenzen. Die EUR-Summen gelten für die gesamte gefilterte Auswahl. „Verbucht“ bedeutet mit einer ERP-Rechnung verknüpft. „Nicht verbucht“ enthält auch Ausgänge und ausgeschlossene Eingänge. „Zu prüfen“ zeigt nur offene Eingänge.
 
 Eigenüberweisungen erkennt das ERP an bekannten eigenen IBANs (Firmendaten, verbundene Konten beim Bankabruf und bisher importierte Konten) sowie den Begriffen Eigenüberweisung und Eigenübertrag. Administratoren können weitere Regeln für alle Konten oder ein bestimmtes Konto erstellen. Die Gegen-IBAN muss vollständig übereinstimmen, für Name und Buchungstext reicht ein Teilstring. Jede Regel wirkt einzeln auf bestehende und neue Umsätze ohne Rechnungszuordnung. Ein ausgeschlossener Eingang lässt sich über **Wieder öffnen** dauerhaft ausnehmen und manuell zuordnen. Beim Entfernen einer Regel werden betroffene Umsätze ohne weiteren Ausschlussgrund zur manuellen Prüfung geöffnet.
+
+## TD SYNNEX / StreamOne Ion
+
+### Lokaler Test
+
+Mit Docker Desktop und den installierten Projektabhängigkeiten `npm run dev:synnex` ausführen.
+Die Testinstanz läuft auf <http://127.0.0.1:3109/synnex>. Login mit
+`admin@synnex.test` und `Demo-Synnex-3109`. Der Zugang ist ausschließlich für die lokale Demo bestimmt.
+Das Skript verwendet eine eigene PostgreSQL-Datenbank `synnex_test` auf
+`127.0.0.1:55439`, ein eigenes Compose-Volume und ein zufälliges Auth-Secret.
+Scheduler, echter Mailversand und StreamOne-Netzwerkabrufe sind im Demo-Modus ausgeschaltet.
+Mit Strg+C den Server und mit `docker compose -f compose.synnex.yml stop` die Testdatenbank stoppen.
+Das Volume und die Teständerungen bleiben erhalten. „Demo-Abos aktualisieren“ lädt die
+vier fiktiven Abos erneut und behält Zuordnungen bei.
+
+1. Bei Nordlicht sind neun von zwölf Standard-Lizenzen eingeplant.
+   Einen Entwurf über die drei fehlenden Lizenzen anlegen und den Leistungszeitraum prüfen.
+2. Für Exchange eine inaktive Jahresvorlage erstellen und den nächsten Termin prüfen.
+   Beim Aktivieren die vorhandenen Belege berücksichtigen. Der reguläre Scheduler
+   finalisiert fällige aktive Vorlagen auch bei ausgeschaltetem Versand.
+3. Das Premium-Abo Seeblick KG und Microsoft 365 Business Premium zuordnen.
+   Als monatlichen Netto-Einkaufspreis 18 Euro bestätigen. Den Rohertrag vergleichen.
+
+### Eigenes StreamOne-Konto
+
+Für die reguläre App die Migrationen einspielen, `SYNNEX_ACCOUNT_ID` und
+`SYNNEX_ACCESS_TOKEN` serverseitig setzen und den Server neu starten.
+Nur Administratoren sehen **Verwaltung → TD SYNNEX**. „Abos importieren“ liest
+[StreamOne Ion v3](https://www.tdsynnex.com/ion/v3api/) über
+`GET /api/v3/accounts/{accountId}/subscriptions` seitenweise. Bei Ablauf den
+Bearer-Token ersetzen. Die App hat keinen Zugriff auf die Anmeldung des Chat-Connectors.
+Es gibt keinen automatischen Hintergrundimport oder Schreibzugriff bei TD SYNNEX.
+Bei einem Fehler bleibt der vorherige Datenstand erhalten. Abos außerhalb der aktuellen
+Liste bleiben zur Kontrolle sichtbar. Geänderte Produkt-, Kunden- oder Intervallangaben
+erfordern eine erneute Zuordnung. Ein geänderter Kostenwert löscht die Preisbestätigung.
+
+Nur aktive, nicht abgelaufene Abos mit unterstütztem Zyklus und positiver Lizenzmenge
+werden ausgewertet. Für jedes Intervall einen eigenen Softwareartikel mit dem passenden
+Netto-Verkaufspreis wählen. Der gemeldete Kostenwert wird nicht automatisch als
+EUR-Stückpreis interpretiert. Monatliche Planwerte basieren auf aktiven Vorlagen und
+werden bei Quartals- und Jahresabrechnung durch drei bzw. zwölf geteilt.
+Der Belegabgleich verwendet Kunde und Artikel, keine Freitexte. Er ist ein Prüfhinweis.
+Belege ohne Leistungsbeginn zählen nur im aktuellen Monat. Entwürfe starten heute.
+Vor Finalisierung Steuersatz, Zeitraum und mögliche Überschneidungen prüfen.

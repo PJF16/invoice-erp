@@ -11,7 +11,8 @@
     "postinstall": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:seed": "prisma db seed",
-    "test:integration": "node --import tsx --test tests/integration/*.test.ts"
+    "test:integration": "node --import tsx --test tests/integration/*.test.ts",
+    "dev:synnex": "sh scripts/synnex-test.sh"
   },
   "dependencies": {
     "@open-banking-io/client": "^2.1.0",
