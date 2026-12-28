@@ -36,19 +36,33 @@ test("Bankeingänge haben eine stabile Identität pro Konto und Bank-ID", () => 
   }
 });
 
-test("liest alle Seiten und erfasst Ausgänge mit negativem Vorzeichen und überspringt Vormerkungen", async () => {
+test("überspringt gültige Nullbuchungen, prüft aber weiterhin Beträge und Buchungsdaten", () => {
+  for (const amount of ["0", "0.00", "0.0000"]) {
+    assert.equal(bankEntry({ ...credit, amount }, "a"), null);
+    assert.equal(bankEntry({ ...credit, amount: "-" + amount, creditDebitIndicator: "DBIT" }, "a"), null);
+  }
+  for (const amount of ["", " ", "0,00", "-1", "0.001", "10000000000"]) {
+    assert.throws(() => bankEntry({ ...credit, amount }, "a"), /ungültiger/);
+  }
+  assert.throws(() => bankEntry({ ...credit, amount: "0", bookingDate: null }, "a"), /ungültiger/);
+});
+
+test("liest nach einer Seite mit Kartenprüfungen weitere Ausgänge und Eingänge", async () => {
   const offsets: number[] = [];
   const client = {
     getAccounts: async () => [{ id: "a", currency: "EUR", iban: "AT999" } as Account],
     getTransactions: async (_id: string, page?: { offset?: number }) => {
       offsets.push(page!.offset!);
-      const items = [page?.offset ? { ...credit, id: "second" } : { ...credit, creditDebitIndicator: "DBIT" }];
-      return { items, upcoming: [credit], total: 2, upcomingAsOf: null };
+      const items = page?.offset
+        ? [{ ...credit, creditDebitIndicator: "DBIT" }, { ...credit, id: "second" }]
+        : Array.from({ length: 16 }, (_, i) => ({ ...credit, id: `check-${i}`, amount: "0.00", creditDebitIndicator: "DBIT" }));
+      return { items, upcoming: [credit], total: 18, upcomingAsOf: null };
     },
   };
   await assert.rejects(readStatement(client, { ...query, accountId: "unknown" }), /nicht gefunden/);
   const statement = await readStatement(client, query);
-  assert.deepEqual(offsets, [0, 1]);
+  assert.deepEqual(offsets, [0, 16]);
+  assert.equal(statement.parsedRows, 18);
   assert.equal(statement.rows.length, 2);
   assert.equal(statement.rows[0].amount, "-19.9000");
   assert.equal(statement.rows[1].amount, "19.9000");

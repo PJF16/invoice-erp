@@ -122,10 +122,9 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
       const ids: string[] = [];
       const fromDates: string[] = [];
       const client = {
-        getAccounts: async () => [a, b].map((id) => ({ id, currency: "EUR" } as Account)),
+        getAccounts: async () => [a, b].map((id) => ({ id, currency: "EUR", aspspName: id === b ? "Revolut" : "Testbank" } as Account)),
         sync: async (id: string) => {
           ids.push(id);
-          if (id === b && ids.length === 2) throw new Error("Temporärer Fehler");
           return { newTransactions: 1, totalFetched: 1 };
         },
         getTransactions: async (id: string, page?: { from?: string }) => {
@@ -133,7 +132,10 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
           const items = id === a ? [{
             id: a, currency: "EUR", amount: "120.00", creditDebitIndicator: "CRDT", status: "BOOK",
             bookingDate: "2026-10-10", remittanceInformation: invoice.number, debtorName: customer.name,
-          } as Transaction] : [];
+          } as Transaction] : [{
+            id: b, currency: "EUR", amount: ids.length === 2 ? "0.001" : "0.00",
+            creditDebitIndicator: "DBIT", status: "BOOK", bookingDate: "2026-10-10",
+          } as Transaction];
           return { items, upcoming: [], total: items.length, upcomingAsOf: null };
         },
       };
@@ -143,9 +145,10 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
       const results = await Promise.all([1, 2].map(() => runDailyBankReconciliation(now, client)));
       assert.equal(results.filter(Boolean).length, 1);
       assert.equal(results.find(Boolean)?.matched, 0);
+      assert.match(results.find(Boolean)?.error ?? "", /Revolut: Unvollständiger oder ungültiger Umsatz/);
       assert.equal(fromDates[0], "2026-10-01");
       assert.deepEqual(ids, [a, b]);
-      assert.equal((await runDailyBankReconciliation(now, client))?.matched, 1);
+      assert.deepEqual(await runDailyBankReconciliation(now, client), { imported: 0, matched: 1, error: null });
       assert.equal(await runDailyBankReconciliation(now, client), undefined);
       assert.deepEqual(ids, [a, b, b]);
       const payment = await prisma.payment.findFirstOrThrow({ where: { invoiceId: invoice.id } });

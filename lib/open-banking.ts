@@ -121,9 +121,11 @@ export function bankEntry(row: Entry, accountId: string) {
   if (!row.status || !["BOOK", "BOOKED"].includes(row.status.toUpperCase())) return null;
   if (!row.id || !z.iso.date().safeParse(row.bookingDate).success ||
       (row.valueDate && !z.iso.date().safeParse(row.valueDate).success) ||
-      !/^\d+(?:\.\d{1,2}0*)?$/.test(amount) || Number(amount) <= 0 || Number(amount) >= 1e10) {
+      !/^\d+(?:\.\d{1,2}0*)?$/.test(amount) || Number(amount) >= 1e10) {
     throw new ApiError(502, "Unvollständiger oder ungültiger Umsatz bei open-banking.io.");
   }
+  // Kartenprüfungen ohne Geldbewegung zählen nur für die Seitennavigation.
+  if (Number(amount) === 0) return null;
   return {
     source: "OPEN_BANKING",
     sourceReference: row.id,
