@@ -58,7 +58,9 @@ const taxTreatment = z.enum(["STANDARD", "REVERSE_CHARGE", "INTRA_EU_SUPPLY", "E
 const supplyKind = z.enum(["GOODS", "SERVICE", "ELECTRONIC_SERVICE"]);
 const softwareSupplyKind = z.enum(["SERVICE", "ELECTRONIC_SERVICE"]);
 const taxRate = z.union([z.literal(0), z.literal(10), z.literal(13), z.literal(20)]);
-const money = z.number().min(0).max(99_999_999);
+const maxAmount = 99_999_999;
+const money = z.number().min(0).max(maxAmount);
+const documentPrice = z.number().min(-maxAmount).max(maxAmount);
 const dateString = z.string().transform((value, ctx) => {
   const normalized = normalizeDateInput(value);
   if (normalized) return new Date(normalized);
@@ -122,7 +124,7 @@ const documentLineSchema = z.object({
   description: z.string().trim().min(1, "Bezeichnung ist erforderlich"),
   quantity: z.number().min(0.01, "Menge muss mindestens 0,01 betragen"),
   unit: z.string().trim().min(1).default("Stk"),
-  unitPrice: money,
+  unitPrice: documentPrice,
   taxRate: taxRate.default(20),
   supplyKind: supplyKind.default("SERVICE"),
   softwareItemId: optionalTrimmed,
@@ -569,3 +571,10 @@ export const synnexActionSchema = z.discriminatedUnion("action", [
     interval: z.enum(["MONTHLY", "YEARLY", "QUARTERLY"]),
   }),
 ]);
+
+export const archivePaymentSchema = z.object({
+  number: z.string().min(1).max(120),
+  revision: z.number().int().nonnegative(),
+  status: z.enum(["UNKNOWN", "OPEN", "PARTIAL", "PAID"]),
+  paidOn: z.iso.date().nullable(),
+}).refine(value => !value.paidOn || value.status === "PAID");

@@ -900,3 +900,38 @@ model SynnexSubscription {
   updatedAt          DateTime @updatedAt
   @@unique([account, externalId])
 }
+
+// Separates Archiv ohne operative Rechnungs-, Mahn- oder Lagerprozesse.
+enum ArchiveStatus {
+  UNKNOWN
+  OPEN
+  PARTIAL
+  PAID
+  CANCELED
+  CREDIT
+}
+
+model SumUpDocument {
+  number         String        @id
+  issueDate      DateTime      @db.Date
+  dueDate        DateTime?     @db.Date
+  customerName   String
+  customerNumber String?
+  uid            String?
+  netTotal       Decimal       @db.Decimal(12, 2)
+  taxTotal       Decimal       @db.Decimal(12, 2)
+  grossTotal     Decimal       @db.Decimal(12, 2)
+  sourceStatus   String
+  paymentInfo    String
+  status         ArchiveStatus
+  paidOn         DateTime?     @db.Date
+  changedBy      String?
+  revision       Int           @default(0)
+  importedAt     DateTime      @default(now())
+  importedBy     String
+  batch          String
+  pdf            Bytes?
+  pdfName        String?
+
+  @@index([issueDate])
+}

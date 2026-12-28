@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 const monthFmt = new Intl.DateTimeFormat("de-AT", { month: "short" });
 
-export default async function DashboardPage() {
+export default async function DashboardPage({ searchParams }: { searchParams: Promise<{ history?: string; year?: string }> }) {
   const session = await auth();
   if (!session?.user) redirect("/login");
   const canStock = hasModule(session.user, "STOCK");
@@ -26,9 +26,13 @@ export default async function DashboardPage() {
     </div>;
   }
   const now = new Date();
-  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-  const startOfYear = new Date(now.getFullYear(), 0, 1);
-  const sixMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+  const params = await searchParams;
+  const includeHistory = params.history === "1";
+  const year = Number(params.year) >= 1900 && Number(params.year) <= 9998 && Number.isInteger(Number(params.year)) ? Number(params.year) : now.getFullYear();
+  const yearRange = { gte: new Date(Date.UTC(year, 0, 1)), lt: new Date(Date.UTC(year + 1, 0, 1)) };
+  const lastMonth = year === now.getFullYear() ? now.getMonth() : 11;
+  const chartRange = { gte: new Date(Date.UTC(year, lastMonth - 5, 1)), lt: new Date(Date.UTC(year, lastMonth + 1, 1)) };
+  const revenueRange = { gte: new Date(Math.min(+yearRange.gte, +chartRange.gte)), lt: yearRange.lt };
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const mailSince = new Date(now.getTime() - 30 * 86_400_000);
 
@@ -40,13 +44,12 @@ export default async function DashboardPage() {
     number: { not: null },
   };
 
-  const [monthAgg, openInvoices, overdue, revenueInvoices, yearInvoices, latest, itemCount, movementsToday, mailTotal, mailProblems, latestMailProblems, overdueAggregate] =
+  const [archive, openInvoices, overdue, current, latest, itemCount, movementsToday, mailTotal, mailProblems, latestMailProblems, overdueAggregate] =
     await Promise.all([
-      prisma.invoice.aggregate({
-        where: { ...revenueWhere, issueDate: { gte: startOfMonth } },
-        _sum: { netTotal: true },
-        _count: { _all: true },
-      }),
+      includeHistory ? prisma.sumUpDocument.findMany({
+        where: { status: { notIn: ["CANCELED", "CREDIT"] }, issueDate: revenueRange },
+        select: { issueDate: true, customerName: true, netTotal: true },
+      }) : [],
       prisma.invoice.findMany({
         where: { type: "INVOICE", status: { in: ["OPEN", "SENT"] } },
         select: { grossTotal: true, paidTotal: true, skontoGranted: true },
@@ -58,12 +61,8 @@ export default async function DashboardPage() {
         include: { customer: { select: { name: true } } },
       }),
       prisma.invoice.findMany({
-        where: { ...revenueWhere, issueDate: { gte: sixMonthsAgo } },
-        select: { issueDate: true, netTotal: true },
-      }),
-      prisma.invoice.findMany({
-        where: { ...revenueWhere, issueDate: { gte: startOfYear } },
-        select: { customerName: true, netTotal: true, customer: { select: { name: true } } },
+        where: { ...revenueWhere, issueDate: revenueRange },
+        select: { issueDate: true, customerName: true, netTotal: true, customer: { select: { name: true } } },
       }),
       prisma.invoice.findMany({
         orderBy: { createdAt: "desc" },
@@ -96,10 +95,16 @@ export default async function DashboardPage() {
     0,
   );
 
+  const revenueInvoices = [...current.map(i => ({ ...i, customerName: i.customerName || i.customer.name })), ...archive];
+  const yearInvoices = revenueInvoices.filter(i => i.issueDate >= yearRange.gte);
+  const yearTotal = yearInvoices.reduce((sum, i) => sum + Number(i.netTotal), 0);
+  const monthInvoices = yearInvoices.filter(i => i.issueDate.getUTCMonth() === lastMonth);
+  const monthTotal = monthInvoices.reduce((sum, i) => sum + Number(i.netTotal), 0);
+
   // Umsatz je Monat (letzte 6 Monate)
   const months: { key: string; label: string; total: number }[] = [];
   for (let i = 5; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const d = new Date(year, lastMonth - i, 1);
     months.push({
       key: `${d.getFullYear()}-${d.getMonth()}`,
       label: monthFmt.format(d),
@@ -107,16 +112,16 @@ export default async function DashboardPage() {
     });
   }
   for (const inv of revenueInvoices) {
-    const d = inv.issueDate;
+    const d = new Date(inv.issueDate.getUTCFullYear(), inv.issueDate.getUTCMonth(), 1);
     const month = months.find((m) => m.key === `${d.getFullYear()}-${d.getMonth()}`);
     if (month) month.total += Number(inv.netTotal);
   }
   const maxMonth = Math.max(...months.map((m) => m.total), 1);
 
-  // Top-Kunden im laufenden Jahr
+  // Top-Kunden im ausgewählten Jahr
   const byCustomer = new Map<string, number>();
   for (const inv of yearInvoices) {
-    const name = inv.customerName || inv.customer.name;
+    const name = inv.customerName;
     byCustomer.set(name, (byCustomer.get(name) ?? 0) + Number(inv.netTotal));
   }
   const topCustomers = [...byCustomer.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
@@ -124,20 +129,27 @@ export default async function DashboardPage() {
 
   return (
     <div className="mx-auto max-w-5xl">
-      <h1 className="mb-6 text-2xl font-semibold">Dashboard</h1>
+      <h1 className="mb-4 text-2xl font-semibold">Dashboard</h1>
+      <form key={String(year) + includeHistory} className="mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-4 text-sm">
+        <label>Umsatzjahr <input name="year" type="number" min="1900" max="9998" required defaultValue={year} className="w-24 rounded-lg border p-2" /></label>
+        <label className="flex items-center gap-2"><input type="checkbox" name="history" value="1" defaultChecked={includeHistory} />Historische Daten einbeziehen</label>
+        <button className="rounded-lg bg-blue-600 px-4 py-2 text-white">Anzeigen</button>
+        <strong className="sm:ml-auto">{year} netto · {eur.format(yearTotal)}</strong>
+        <p className="w-full text-xs text-gray-500">Umsatz und Top-Kunden {includeHistory ? "inklusive SumUp" : "nur aus dem ERP"}. Offene Posten und Mahnwesen zeigen immer den aktuellen ERP-Stand.</p>
+      </form>
 
       <div className={`grid gap-4 sm:grid-cols-2 ${canStock ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
         <div className="min-w-0 overflow-hidden rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
           <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
-            Umsatz {monthFmt.format(now)} (netto)
+            Umsatz {monthFmt.format(new Date(year, lastMonth, 1))} {year} (netto)
           </p>
           <p
             className="mt-1 truncate text-2xl font-bold tabular-nums"
-            title={eur.format(Number(monthAgg._sum.netTotal ?? 0))}
+            title={eur.format(monthTotal)}
           >
-            {eur.format(Number(monthAgg._sum.netTotal ?? 0))}
+            {eur.format(monthTotal)}
           </p>
-          <p className="text-xs text-gray-500">{monthAgg._count._all} Rechnungen</p>
+          <p className="text-xs text-gray-500">{monthInvoices.length} Rechnungen</p>
         </div>
         <Link href="/offene-posten" className="min-w-0 overflow-hidden rounded-xl border border-gray-200 bg-white p-5 shadow-sm hover:border-blue-300">
           <p className="text-xs font-medium uppercase tracking-wide text-gray-500">Offene Posten</p>
@@ -191,7 +203,7 @@ export default async function DashboardPage() {
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <section className="min-w-0 overflow-hidden rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-          <h2 className="text-sm font-semibold">Umsatz der letzten 6 Monate</h2>
+          <h2 className="text-sm font-semibold">Umsatz bis {monthFmt.format(new Date(year, lastMonth, 1))} {year}</h2>
           <p className="mb-4 text-xs text-gray-500">Netto, ohne stornierte Rechnungen</p>
           <div className="flex items-end gap-3">
             {months.map((m) => (
@@ -210,8 +222,8 @@ export default async function DashboardPage() {
         </section>
 
         <section className="min-w-0 overflow-hidden rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-          <h2 className="text-sm font-semibold">Top-Kunden {now.getFullYear()}</h2>
-          <p className="mb-4 text-xs text-gray-500">Nettoumsatz im laufenden Jahr</p>
+          <h2 className="text-sm font-semibold">Top-Kunden {year}</h2>
+          <p className="mb-4 text-xs text-gray-500">Nettoumsatz im ausgewählten Jahr</p>
           {topCustomers.length === 0 ? (
             <p className="py-8 text-center text-sm text-gray-500">Noch keine Umsätze.</p>
           ) : (
@@ -262,7 +274,7 @@ export default async function DashboardPage() {
                         <span className="ml-1.5 text-xs text-gray-400">Storno</span>
                       )}
                     </td>
-                    <td className="truncate px-2 py-2.5 text-gray-500" title={inv.customerName || inv.customer.name}>{inv.customerName || inv.customer.name}</td>
+                    <td className="truncate px-2 py-2.5 text-gray-500" title={inv.customerName}>{inv.customerName}</td>
                     <td className="w-1/4 truncate px-2 py-2.5 text-right tabular-nums" title={eur.format(Number(inv.grossTotal))}>{eur.format(Number(inv.grossTotal))}</td>
                     <td className="w-1/4 truncate px-5 py-2.5 text-right">
                       <span className={`inline-block rounded-full border px-2 py-0.5 text-xs font-medium ${badge.className}`}>
@@ -299,7 +311,7 @@ export default async function DashboardPage() {
                       {inv.number}
                     </Link>
                   </td>
-                  <td className="truncate px-2 py-2.5 text-gray-500" title={inv.customerName || inv.customer.name}>{inv.customerName || inv.customer.name}</td>
+                  <td className="truncate px-2 py-2.5 text-gray-500" title={inv.customerName}>{inv.customerName}</td>
                   <td className="w-1/4 truncate px-2 py-2.5 text-right tabular-nums" title={eur.format(openAmount(inv))}>{eur.format(openAmount(inv))}</td>
                   <td className="w-1/4 truncate px-5 py-2.5 text-right text-xs font-medium text-red-600">
                     {daysOverdue(inv.dueDate)} Tage
