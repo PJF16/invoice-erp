@@ -3,7 +3,7 @@ import { createDraftInvoiceTx, finalizeInvoiceTx, type LineInput } from "@/lib/i
 import { deliverRecurringInvoice, retryPendingRecurringDeliveries } from "@/lib/mailer";
 import { getSettings } from "@/lib/settings";
 import { ApiError } from "@/lib/api-helpers";
-import { addInterval } from "@/lib/dates";
+import { addInterval, businessDay, hasRecurringBacklog } from "@/lib/dates";
 import { adjustedUnitPrice } from "@/lib/document-totals";
 
 /**
@@ -29,8 +29,13 @@ export async function generateInvoiceFromTemplate(templateId: string, userId: st
   if (template.lines.length === 0) throw new Error(`Vorlage „${template.name}" hat keine Positionen`);
 
   if (template.nextRun.getTime() !== observed.getTime()) throw new ApiError(409, "Diese Abrechnungsperiode wurde bereits verarbeitet. Bitte die Seite aktualisieren.");
-  const settings = await getSettings(tx);
   const now = new Date();
+  // Intervall und Datum unter der Zeilensperre erneut prüfen.
+  if (expectedRun && hasRecurringBacklog(template.nextRun, template.interval, businessDay(now))) {
+    throw new ApiError(409, "Mehrere Termine sind fällig. Bitte die nächste Ausführung prüfen.");
+  }
+  const settings = await getSettings(tx);
+
   const periodStart = template.nextRun;
   const periodEnd = new Date(addInterval(periodStart, template.interval).getTime() - 86_400_000);
 
@@ -108,9 +113,10 @@ async function getSystemUserId(): Promise<string | null> {
   return admin?.id ?? null;
 }
 
-/** Wird vom Scheduler (instrumentation.ts) und dem „Jetzt ausführen"-Button genutzt. */
+/** Der Scheduler darf je Vorlage nur eine einzelne fällige Periode abrechnen. */
 export async function runDueRecurringInvoices() {
   const now = new Date();
+  const today = businessDay(now);
   const due = await prisma.recurringInvoice.findMany({
     where: { active: true, nextRun: { lte: now } },
   });
@@ -121,17 +127,12 @@ export async function runDueRecurringInvoices() {
 
   let generated = 0;
   for (const template of due) {
-    let nextRun = template.nextRun;
-    // Ausfallzeiten nachholen, aber pro Vorlage und Durchlauf begrenzen.
-    for (let period = 0; period < 12 && nextRun <= now; period++) {
-      try {
-        await generateInvoiceFromTemplate(template.id, userId, nextRun);
-        generated++;
-        nextRun = addInterval(nextRun, template.interval);
-      } catch (e) {
-        console.error(`Wiederkehrende Rechnung „${template.name}" fehlgeschlagen:`, e);
-        break;
-      }
+    if (hasRecurringBacklog(template.nextRun, template.interval, today)) continue;
+    try {
+      await generateInvoiceFromTemplate(template.id, userId, template.nextRun);
+      generated++;
+    } catch (e) {
+      console.error(`Wiederkehrende Rechnung „${template.name}" fehlgeschlagen:`, e);
     }
   }
   // Auch nach einem Fehler bei der Erzeugung andere offene Versandaufträge prüfen.
