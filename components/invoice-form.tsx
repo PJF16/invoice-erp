@@ -476,7 +476,7 @@ export function InvoiceForm({
                   <div>
                     <label className={label}>Einzelpreis € *</label>
                     <DecimalInput
-                      min={0}
+                      allowNegative
                       required
                       value={line.unitPrice}
                       onValueChange={(unitPrice) => updateLine(line.key, { unitPrice })}
@@ -536,6 +536,10 @@ export function InvoiceForm({
         >
           + Position hinzufügen
         </button>
+        <p className="mt-2 text-xs text-gray-500">
+          Für Rabatte eine Freitextposition mit negativem Einzelpreis (z. B. -10,00 €) anlegen.
+          Leistungsart und Steuersatz der rabattierten Position übernehmen.
+        </p>
       </section>
 
       <section className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">

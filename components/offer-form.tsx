@@ -344,7 +344,7 @@ export function OfferForm({ data, initial }: { data: InvoiceFormData; initial: O
                   </div>
                   <div className="lg:col-span-2">
                     <label className={label}>Einzelpreis € *</label>
-                    <DecimalInput min={0} required value={line.unitPrice} onValueChange={(unitPrice) => updateLine(line.key, { unitPrice })} className={`${input} mt-1`} />
+                    <DecimalInput allowNegative required value={line.unitPrice} onValueChange={(unitPrice) => updateLine(line.key, { unitPrice })} className={`${input} mt-1`} />
                   </div>
                   <div className="lg:col-span-2">
                     <label className={label}>Leistungsart</label>
@@ -373,6 +373,10 @@ export function OfferForm({ data, initial }: { data: InvoiceFormData; initial: O
           })}
         </div>
         <button type="button" onClick={() => setLines((current) => [...current, newLine()])} className="mt-4 rounded-lg border border-gray-300 px-4 py-2 text-sm hover:bg-gray-50">+ Position hinzufügen</button>
+        <p className="mt-2 text-xs text-gray-500">
+          Für Rabatte eine Freitextposition mit negativem Einzelpreis (z. B. -10,00 €) anlegen.
+          Leistungsart und Steuersatz der rabattierten Position übernehmen.
+        </p>
       </section>
 
       <section className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
