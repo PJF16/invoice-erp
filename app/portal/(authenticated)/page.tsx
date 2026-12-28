@@ -1,5 +1,6 @@
+import { invoiceBadge, invoiceState } from "@/lib/invoice-status";
 import Link from "next/link";
-import { eur, formatDate, INTERVAL_LABELS, INVOICE_STATUS_LABELS } from "@/lib/format";
+import { eur, formatDate, INTERVAL_LABELS } from "@/lib/format";
 import { portalCustomerWhere, requirePortalPageSession } from "@/lib/portal-auth";
 import { prisma } from "@/lib/prisma";
 
@@ -34,6 +35,7 @@ export default async function PortalOverviewPage() {
         id: true,
         number: true,
         type: true,
+        stornoInvoices: { select: { id: true } },
         status: true,
         issueDate: true,
         dueDate: true,
@@ -50,7 +52,7 @@ export default async function PortalOverviewPage() {
   ]);
 
   const outstanding = invoices.reduce((sum, invoice) => {
-    if (invoice.type !== "INVOICE" || !["OPEN", "SENT"].includes(invoice.status)) return sum;
+    if (invoiceState(invoice) !== "UNPAID") return sum;
     return sum + Math.max(0, Number(invoice.grossTotal) - Number(invoice.paidTotal) - Number(invoice.skontoGranted));
   }, 0);
   const activeServices = subscriptions.filter((subscription) => subscription.active).length;
@@ -93,7 +95,7 @@ export default async function PortalOverviewPage() {
           ) : (
             <div className="divide-y divide-slate-100">
               {invoices.map((invoice) => {
-                const badge = INVOICE_STATUS_LABELS[invoice.status];
+                const badge = invoiceBadge(invoice);
                 const openAmount = Math.max(0, Number(invoice.grossTotal) - Number(invoice.paidTotal) - Number(invoice.skontoGranted));
                 return (
                   <Link key={invoice.id} href={`/portal/rechnungen/${invoice.id}`} className="group grid gap-3 px-5 py-4 transition hover:bg-slate-50 sm:grid-cols-[1.2fr_1fr_1fr_auto] sm:items-center">
@@ -108,7 +110,7 @@ export default async function PortalOverviewPage() {
                     </div>
                     <div className="text-sm text-slate-500">
                       <span className="sm:block">Fällig {formatDate(invoice.dueDate)}</span>
-                      {openAmount > 0 && <span className="text-xs text-amber-700">Offen: {eur.format(openAmount)}</span>}
+                      {invoiceState(invoice) === "UNPAID" && openAmount > 0 && <span className="text-xs text-amber-700">Offen: {eur.format(openAmount)}</span>}
                     </div>
                     <p className="text-right font-semibold tabular-nums text-slate-950">{eur.format(Number(invoice.grossTotal))}</p>
                   </Link>

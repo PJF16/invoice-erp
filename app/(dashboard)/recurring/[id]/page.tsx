@@ -1,7 +1,8 @@
+import { invoiceBadge } from "@/lib/invoice-status";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { eur, formatDate, INTERVAL_LABELS, INVOICE_STATUS_LABELS } from "@/lib/format";
+import { eur, formatDate, INTERVAL_LABELS } from "@/lib/format";
 import { RECURRING_DELIVERY_LABELS } from "@/lib/recurring-delivery-labels";
 
 export const dynamic = "force-dynamic";
@@ -17,6 +18,8 @@ export default async function RecurringDetailPage({ params }: { params: Promise<
         select: {
           id: true,
           number: true,
+          type: true,
+          stornoInvoices: { select: { id: true } },
           status: true,
           issueDate: true,
           dueDate: true,
@@ -93,7 +96,7 @@ export default async function RecurringDetailPage({ params }: { params: Promise<
               </tr>
             )}
             {template.invoices.map((invoice) => {
-              const badge = INVOICE_STATUS_LABELS[invoice.status];
+              const badge = invoiceBadge(invoice);
               return (
                 <tr key={invoice.id} className="border-b border-gray-100 last:border-0 hover:bg-gray-50">
                   <td className="px-4 py-3 font-medium">
@@ -112,7 +115,7 @@ export default async function RecurringDetailPage({ params }: { params: Promise<
                     </span>
                   </td>
                   <td className="px-4 py-3">
-                    {invoice.recurringDeliveryState ? (
+                    {invoice.status === "CANCELED" || invoice.stornoInvoices.length ? "–" : invoice.recurringDeliveryState ? (
                       <span className={`inline-block rounded-full border px-2 py-0.5 text-xs font-medium ${RECURRING_DELIVERY_LABELS[invoice.recurringDeliveryState].className}`}>
                         {RECURRING_DELIVERY_LABELS[invoice.recurringDeliveryState].label}
                       </span>

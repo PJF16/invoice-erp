@@ -1,3 +1,4 @@
+import { unpaidWhere } from "@/lib/invoice-status";
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { eur, formatDate } from "@/lib/format";
@@ -28,7 +29,7 @@ function bucketOf(dueDate: Date): BucketKey {
 
 export default async function OpenItemsPage() {
   const invoices = await prisma.invoice.findMany({
-    where: { type: "INVOICE", status: { in: ["OPEN", "SENT"] } },
+    where: unpaidWhere(),
     orderBy: { dueDate: "asc" },
     include: { customer: { select: { name: true } } },
   });

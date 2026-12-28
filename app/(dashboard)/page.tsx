@@ -1,10 +1,11 @@
+import { invoiceBadge, unpaidWhere } from "@/lib/invoice-status";
 import { auth } from "@/lib/auth";
 import { hasModule } from "@/lib/permissions";
 import { redirect } from "next/navigation";
 import { openAmount } from "@/lib/payments";
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { eur, INVOICE_STATUS_LABELS } from "@/lib/format";
+import { eur } from "@/lib/format";
 import { overdueWhere, daysOverdue } from "@/lib/reminders";
 import { formatMailDate, MAIL_ERROR_LABELS } from "@/lib/mail-monitoring";
 
@@ -48,7 +49,7 @@ export default async function DashboardPage() {
         _count: { _all: true },
       }),
       prisma.invoice.findMany({
-        where: { type: "INVOICE", status: { in: ["OPEN", "SENT"] } },
+        where: unpaidWhere(),
         select: { grossTotal: true, paidTotal: true, skontoGranted: true },
       }),
       prisma.invoice.findMany({
@@ -68,7 +69,7 @@ export default async function DashboardPage() {
       prisma.invoice.findMany({
         orderBy: { createdAt: "desc" },
         take: 6,
-        include: { customer: { select: { name: true } } },
+        include: { stornoInvoices: { select: { id: true } }, customer: { select: { name: true } } },
       }),
       canStock ? prisma.item.count() : Promise.resolve(0),
       canStock ? prisma.movement.count({ where: { createdAt: { gte: startOfToday } } }) : Promise.resolve(0),
@@ -251,7 +252,7 @@ export default async function DashboardPage() {
                 </tr>
               )}
               {latest.map((inv) => {
-                const badge = INVOICE_STATUS_LABELS[inv.status];
+                const badge = invoiceBadge(inv);
                 return (
                   <tr key={inv.id} className="border-b border-gray-100 last:border-0 hover:bg-gray-50">
                     <td className="w-1/4 truncate px-5 py-2.5">

@@ -1,6 +1,7 @@
+import { invoiceBadge, invoiceState } from "@/lib/invoice-status";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { eur, formatDate, INVOICE_STATUS_LABELS } from "@/lib/format";
+import { eur, formatDate } from "@/lib/format";
 import { TAX_NOTES, TAX_TREATMENT_LABELS } from "@/lib/invoices";
 import { portalCustomerWhere, requirePortalPageSession } from "@/lib/portal-auth";
 import { prisma } from "@/lib/prisma";
@@ -16,13 +17,13 @@ export default async function PortalInvoicePage({ params }: { params: Promise<{ 
       number: { not: null },
       status: { not: "DRAFT" },
     },
-    include: { lines: { orderBy: { position: "asc" } } },
+    include: { stornoInvoices: { select: { id: true } }, lines: { orderBy: { position: "asc" } } },
   });
   if (!invoice) notFound();
 
-  const badge = INVOICE_STATUS_LABELS[invoice.status];
+  const badge = invoiceBadge(invoice);
   const paid = Number(invoice.paidTotal) + Number(invoice.skontoGranted);
-  const outstanding = invoice.type === "INVOICE" && ["OPEN", "SENT"].includes(invoice.status)
+  const outstanding = invoiceState(invoice) === "UNPAID"
     ? Math.max(0, Number(invoice.grossTotal) - paid)
     : 0;
 

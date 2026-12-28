@@ -1,18 +1,15 @@
+import { invoiceBadge, invoiceFilter, invoiceFilters, invoiceState, invoiceStatusWhere, startOfToday } from "@/lib/invoice-status";
 import { invoiceSearchWhere } from "@/lib/invoice-search";
 import { DocumentFilters } from "@/components/document-filters";
 import { ListPagination } from "@/components/list-pagination";
 import { readListQuery, type ListParams } from "@/lib/list-query";
 import { openAmount } from "@/lib/payments";
-import { startOfToday } from "@/lib/reminders";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { eur, formatDate, INVOICE_STATUS_LABELS } from "@/lib/format";
-import type { InvoiceStatus } from "@/lib/generated/prisma/enums";
+import { eur, formatDate } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
-
-const STATUSES: InvoiceStatus[] = ["DRAFT", "OPEN", "SENT", "PAID", "CANCELED"];
 
 export default async function InvoicesPage({
   searchParams,
@@ -22,18 +19,15 @@ export default async function InvoicesPage({
   const params = await searchParams;
   const { status } = params;
   const query = readListQuery(params);
-  const statusFilter = STATUSES.includes(status as InvoiceStatus)
-    ? (status as InvoiceStatus)
-    : undefined;
-
+  const today = startOfToday();
+  const statusFilter = invoiceFilter(status);
   const where: Prisma.InvoiceWhereInput = {
-    status: statusFilter, issueDate: query.dateRange,
-    ...invoiceSearchWhere(query.q),
+    issueDate: query.dateRange,
+    AND: [invoiceStatusWhere(statusFilter, today), invoiceSearchWhere(query.q)],
   };
   const pagination = query.pagination(await prisma.invoice.count({ where }));
   const orderBy: Prisma.InvoiceOrderByWithRelationInput = query.sort === "number" ? { number: "asc" } : query.sort === "amount_desc" ? { grossTotal: "desc" } : { issueDate: query.sort === "date_asc" ? "asc" : "desc" };
-  const invoices = await prisma.invoice.findMany({ where, orderBy: [orderBy, { id: "desc" }], take: pagination.take, skip: pagination.skip, include: { customer: { select: { name: true } } } });
-  const today = startOfToday();
+  const invoices = await prisma.invoice.findMany({ where, orderBy: [orderBy, { id: "desc" }], take: pagination.take, skip: pagination.skip, include: { stornoInvoices: { select: { id: true } }, customer: { select: { name: true } } } });
 
   return (
     <div className="mx-auto max-w-[100rem]">
@@ -52,7 +46,14 @@ export default async function InvoicesPage({
         </div>
       </div>
 
-      <DocumentFilters params={params} amounts searchPlaceholder="Nummer, Kunde, Artikel oder Inhalt…"><label className="text-sm font-medium">Status<select name="status" defaultValue={statusFilter ?? ""} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"><option value="">Alle Status</option>{STATUSES.map((s) => <option key={s} value={s}>{INVOICE_STATUS_LABELS[s].label}</option>)}</select></label></DocumentFilters>
+      <DocumentFilters params={params} amounts searchPlaceholder="Nummer, Kunde, Artikel oder Inhalt…">
+        <label className="text-sm font-medium">Status
+          <select name="status" defaultValue={statusFilter ?? ""} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
+            <option value="">Alle Status</option>
+            {Object.entries(invoiceFilters).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+      </DocumentFilters>
       <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white shadow-sm">
         <table className="w-full min-w-[48rem] text-sm">
           <thead>
@@ -75,20 +76,16 @@ export default async function InvoicesPage({
               </tr>
             )}
             {invoices.map((inv) => {
-              const badge = INVOICE_STATUS_LABELS[inv.status];
-              const receivable = inv.type === "INVOICE" && (inv.status === "OPEN" || inv.status === "SENT" || inv.status === "PAID");
-              const overdue = receivable && openAmount(inv) > 0 && inv.dueDate < today;
+              const badge = invoiceBadge(inv);
+              const state = invoiceState(inv);
+              const receivable = state === "UNPAID" || state === "PAID";
+              const overdue = state === "UNPAID" && openAmount(inv) > 0 && inv.dueDate < today;
               return (
                 <tr key={inv.id} className="border-b border-gray-100 last:border-0 hover:bg-gray-50">
                   <td className="px-4 py-3 font-medium">
                     <Link href={`/invoices/${inv.id}`} className="hover:text-blue-700 hover:underline">
                       {inv.number ?? "(Entwurf)"}
                     </Link>
-                    {inv.type === "CREDIT_NOTE" && (
-                      <span className="ml-1.5 inline-block rounded-full border border-purple-200 bg-purple-50 px-1.5 py-0.5 text-[10px] font-medium text-purple-700">
-                        Storno
-                      </span>
-                    )}
                   </td>
                   <td className="px-4 py-3">{inv.customerName || inv.customer.name}</td>
                   <td className="px-4 py-3 text-gray-500">{formatDate(inv.issueDate)}</td>

@@ -1,3 +1,5 @@
+import { overdueWhere, startOfToday } from "@/lib/invoice-status";
+export { overdueWhere, startOfToday } from "@/lib/invoice-status";
 import { bankingSource } from "@/lib/open-banking";
 import { bankDay } from "@/lib/bank-schedule";
 import { addDays, businessDay } from "@/lib/dates";
@@ -13,28 +15,8 @@ import { sendMonitoredMail, fillMailTemplate } from "@/lib/mail-transport";
 const eur = new Intl.NumberFormat("de-AT", { style: "currency", currency: "EUR" });
 const dateFmt = new Intl.DateTimeFormat("de-AT", { dateStyle: "medium" });
 
-const viennaHour = new Intl.DateTimeFormat("de-AT", {
-  timeZone: "Europe/Vienna", hour: "2-digit", hourCycle: "h23",
-});
-
-export function startOfToday(now = new Date()) {
-  // Um 00:00 UTC gilt in Wien noch der Offset der lokalen Mitternacht.
-  const day = businessDay(now);
-  return new Date(day.getTime() - Number(viennaHour.formatToParts(day).find((part) => part.type === "hour")!.value) * 3_600_000);
-}
-
 export function daysOverdue(dueDate: Date, now = new Date()) {
   return Math.max(0, (businessDay(now).getTime() - businessDay(dueDate).getTime()) / 86_400_000);
-}
-
-/** Überfällige Rechnungen: finalisiert, unbezahlt, Fälligkeit überschritten. */
-export function overdueWhere() {
-  return {
-    type: "INVOICE" as const,
-    status: { in: ["OPEN", "SENT"] as ("OPEN" | "SENT")[] },
-    grossTotal: { gt: 0 },
-    dueDate: { lt: startOfToday() },
-  };
 }
 
 /** Versendet eine Zahlungserinnerung mit Rechnungs-PDF und zählt die Mahnstufe hoch. */

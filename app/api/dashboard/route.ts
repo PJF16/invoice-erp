@@ -1,3 +1,4 @@
+import { unpaidWhere } from "@/lib/invoice-status";
 import { hasModule } from "@/lib/permissions";
 import { openAmount } from "@/lib/payments";
 import { NextResponse } from "next/server";
@@ -28,7 +29,7 @@ export async function GET() {
 
     const [month, open, overdue, revenue, yearRevenue, latestInvoices, itemCount, movementsToday, overdueAggregate] = await Promise.all([
       prisma.invoice.aggregate({ where: { ...revenueWhere, issueDate: { gte: startOfMonth } }, _sum: { netTotal: true }, _count: { _all: true } }),
-      prisma.invoice.findMany({ where: { type: "INVOICE", status: { in: ["OPEN", "SENT"] } }, select: { grossTotal: true, paidTotal: true, skontoGranted: true } }),
+      prisma.invoice.findMany({ where: unpaidWhere(), select: { grossTotal: true, paidTotal: true, skontoGranted: true } }),
       prisma.invoice.findMany({ where: overdueWhere(), orderBy: { dueDate: "asc" }, take: 20, include: { customer: { select: { id: true, name: true } } } }),
       prisma.invoice.findMany({ where: { ...revenueWhere, issueDate: { gte: sixMonthsAgo } }, select: { issueDate: true, netTotal: true } }),
       prisma.invoice.findMany({ where: { ...revenueWhere, issueDate: { gte: startOfYear } }, select: { customerId: true, customerName: true, netTotal: true, customer: { select: { name: true } } } }),

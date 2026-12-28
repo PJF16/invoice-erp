@@ -1,8 +1,9 @@
+import { invoiceBadge } from "@/lib/invoice-status";
 import { InvoiceRecipientEditor } from "@/components/invoice-recipient";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { eur, formatDate, formatTaxRate, INVOICE_STATUS_LABELS } from "@/lib/format";
+import { eur, formatDate, formatTaxRate } from "@/lib/format";
 import { TAX_NOTES, TAX_TREATMENT_LABELS } from "@/lib/invoices";
 import { businessDay } from "@/lib/dates";
 import { skontoDeadline } from "@/lib/payments";
@@ -16,7 +17,7 @@ export const dynamic = "force-dynamic";
 
 export default async function InvoiceDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const invoice = await prisma.invoice.findUnique({
+  const record = await prisma.invoice.findUnique({
     where: { id },
     include: {
       lines: { orderBy: { position: "asc" } },
@@ -35,13 +36,14 @@ export default async function InvoiceDetailPage({ params }: { params: Promise<{ 
       },
     },
   });
-  if (!invoice) notFound();
+  if (!record) notFound();
+  const invoice = record.stornoInvoices.length ? { ...record, status: "CANCELED" as const } : record;
 
   const showPayments =
     invoice.type === "INVOICE" && invoice.status !== "DRAFT" && invoice.status !== "CANCELED";
   const deadline = skontoDeadline(invoice);
 
-  const badge = INVOICE_STATUS_LABELS[invoice.status];
+  const badge = invoiceBadge(invoice);
   const draft = invoice.status === "DRAFT";
   const customerName = draft ? invoice.customer.name : invoice.customerName;
   const customerUid = draft ? invoice.customer.uid : invoice.customerUid;
@@ -74,7 +76,7 @@ export default async function InvoiceDetailPage({ params }: { params: Promise<{ 
           </div>
           <p className="mt-1 text-sm text-gray-500">
             {customerName} · {formatDate(invoice.issueDate)} · fällig {formatDate(invoice.dueDate)}
-            {invoice.sentAt && <> · versendet {formatDate(invoice.sentAt)}</>}
+            {invoice.status !== "CANCELED" && invoice.sentAt && <> · versendet {formatDate(invoice.sentAt)}</>}
             {invoice.paidAt && <> · bezahlt {formatDate(invoice.paidAt)}</>}
           </p>
           {invoice.recurringInvoice && (
@@ -119,7 +121,7 @@ export default async function InvoiceDetailPage({ params }: { params: Promise<{ 
         />
       </div>
 
-      {invoice.recurringDeliveryState && (
+      {invoice.status !== "CANCELED" && invoice.recurringDeliveryState && (
         <div className={`mb-6 rounded-xl border px-4 py-3 text-sm ${RECURRING_DELIVERY_LABELS[invoice.recurringDeliveryState].className}`}>
           <p className="font-semibold">Automatischer E-Mail-Versand: {RECURRING_DELIVERY_LABELS[invoice.recurringDeliveryState].label}</p>
           {invoice.recurringDeliveryState === "FAILED" && (
