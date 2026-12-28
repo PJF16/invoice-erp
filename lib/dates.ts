@@ -26,3 +26,8 @@ export function addDays(day: Date, count: number) {
   result.setUTCDate(result.getUTCDate() + count);
   return result;
 }
+
+/** Sobald auch der Folgetermin fällig ist, muss der Zeitplan geprüft werden. */
+export function hasRecurringBacklog(nextRun: Date, interval: RecurringInterval, today = businessDay()) {
+  return addInterval(nextRun, interval) < addDays(today, 1);
+}

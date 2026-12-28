@@ -1,3 +1,4 @@
+import { businessDay, hasRecurringBacklog } from "@/lib/dates";
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { eur, formatDate, INTERVAL_LABELS } from "@/lib/format";
@@ -25,6 +26,7 @@ export default async function RecurringPage({ searchParams }: { searchParams: Pr
       _count: { _all: true },
     }),
   ]);
+  const today = businessDay();
   const issueCount = new Map(deliveryIssues.map((entry) => [entry.recurringInvoiceId, entry._count._all]));
 
   return (
@@ -94,7 +96,13 @@ export default async function RecurringPage({ searchParams }: { searchParams: Pr
                   </td>
                   <td className="px-4 py-3">{t.customer.name}</td>
                   <td className="px-4 py-3 text-gray-500">{INTERVAL_LABELS[t.interval]}</td>
-                  <td className="px-4 py-3 text-gray-500">{formatDate(t.nextRun)}</td>
+                  <td className="px-4 py-3 text-gray-500">{formatDate(t.nextRun)}
+                    {t.active && hasRecurringBacklog(t.nextRun, t.interval, today) && (
+                      <Link href={`/recurring/${t.id}/edit`} className="block text-xs font-semibold text-red-700 underline">
+                        Automatik gestoppt – Termin prüfen
+                      </Link>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-right font-semibold tabular-nums">{eur.format(net)}</td>
                   <td className="px-4 py-3 text-gray-500">
                     {t.autoSend ? (t.customer.email ? "Ja" : "Ja (keine E-Mail!)") : "Nein"}

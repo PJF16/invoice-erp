@@ -1,3 +1,4 @@
+import { hasRecurringBacklog } from "@/lib/dates";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
@@ -52,6 +53,11 @@ export default async function RecurringDetailPage({ params }: { params: Promise<
           <p className="mt-1 text-sm text-gray-500">
             {template.customer.name} · {INTERVAL_LABELS[template.interval]} · nächste Ausführung {formatDate(template.nextRun)}
           </p>
+          {template.active && hasRecurringBacklog(template.nextRun, template.interval) && (
+            <p className="mt-1 text-sm font-medium text-red-700">
+              Mehrere Termine sind fällig. Die automatische Abrechnung ist gestoppt. Bitte die nächste Ausführung in der Vorlage prüfen.
+            </p>
+          )}
         </div>
         <Link
           href={`/recurring/${template.id}/edit`}

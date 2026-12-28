@@ -1,3 +1,4 @@
+import { businessDay } from "@/lib/dates";
 import { z } from "zod";
 import { normalizeDateInput } from "@/lib/localized-input";
 
@@ -292,7 +293,9 @@ export const recurringInvoiceSchema = z.object({
   name: z.string().trim().min(1, "Name ist erforderlich"),
   customerId: z.string().min(1, "Kunde ist erforderlich"),
   interval: z.enum(["MONTHLY", "QUARTERLY", "YEARLY"]).default("MONTHLY"),
-  nextRun: dateString,
+  nextRun: dateString.refine((date) => date >= businessDay(), {
+    message: "Die nächste Ausführung darf nicht in der Vergangenheit liegen. Bitte das Jahr prüfen.",
+  }),
   active: z.boolean().default(true),
   autoSend: z.boolean().default(true),
   taxTreatment: taxTreatment.default("STANDARD"),
