@@ -1,3 +1,4 @@
+import { businessDay } from "@/lib/dates";
 import { z } from "zod";
 import { normalizeDateInput } from "@/lib/localized-input";
 
@@ -57,7 +58,9 @@ const taxTreatment = z.enum(["STANDARD", "REVERSE_CHARGE", "INTRA_EU_SUPPLY", "E
 const supplyKind = z.enum(["GOODS", "SERVICE", "ELECTRONIC_SERVICE"]);
 const softwareSupplyKind = z.enum(["SERVICE", "ELECTRONIC_SERVICE"]);
 const taxRate = z.union([z.literal(0), z.literal(10), z.literal(13), z.literal(20)]);
-const money = z.number().min(0).max(99_999_999);
+const maxAmount = 99_999_999;
+const money = z.number().min(0).max(maxAmount);
+const documentPrice = z.number().min(-maxAmount).max(maxAmount);
 const dateString = z.string().transform((value, ctx) => {
   const normalized = normalizeDateInput(value);
   if (normalized) return new Date(normalized);
@@ -121,7 +124,7 @@ const documentLineSchema = z.object({
   description: z.string().trim().min(1, "Bezeichnung ist erforderlich"),
   quantity: z.number().min(0.01, "Menge muss mindestens 0,01 betragen"),
   unit: z.string().trim().min(1).default("Stk"),
-  unitPrice: money,
+  unitPrice: documentPrice,
   taxRate: taxRate.default(20),
   supplyKind: supplyKind.default("SERVICE"),
   softwareItemId: optionalTrimmed,
@@ -292,7 +295,9 @@ export const recurringInvoiceSchema = z.object({
   name: z.string().trim().min(1, "Name ist erforderlich"),
   customerId: z.string().min(1, "Kunde ist erforderlich"),
   interval: z.enum(["MONTHLY", "QUARTERLY", "YEARLY"]).default("MONTHLY"),
-  nextRun: dateString,
+  nextRun: dateString.refine((date) => date >= businessDay(), {
+    message: "Die nächste Ausführung darf nicht in der Vergangenheit liegen. Bitte das Jahr prüfen.",
+  }),
   active: z.boolean().default(true),
   autoSend: z.boolean().default(true),
   taxTreatment: taxTreatment.default("STANDARD"),

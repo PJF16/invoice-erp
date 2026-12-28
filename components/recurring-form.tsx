@@ -4,7 +4,8 @@ import { safeFetch as fetch } from "@/lib/client-fetch";
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { eur, toDateInput, TAX_TREATMENT_OPTIONS } from "@/lib/format";
+import { businessDay } from "@/lib/dates";
+import { eur, TAX_TREATMENT_OPTIONS } from "@/lib/format";
 import { CustomerSelect } from "@/components/customer-select";
 import { SoftwareItemSelect } from "@/components/software-item-select";
 import { assessTaxTreatment, SUPPLY_KIND_OPTIONS } from "@/lib/tax-rules";
@@ -64,7 +65,8 @@ export function RecurringForm({ data, initial }: { data: FormData; initial?: Rec
   const [name, setName] = useState(initial?.name ?? "");
   const [customerId, setCustomerId] = useState(initial?.customerId ?? "");
   const [interval, setInterval] = useState(initial?.interval ?? "MONTHLY");
-  const [nextRun, setNextRun] = useState(initial?.nextRun ?? toDateInput(new Date()));
+  const today = businessDay().toISOString().slice(0, 10);
+  const [nextRun, setNextRun] = useState(initial?.nextRun ?? today);
   const [active, setActive] = useState(initial?.active ?? true);
   const [autoSend, setAutoSend] = useState(initial?.autoSend ?? true);
   const [taxTreatment, setTaxTreatment] = useState(initial?.taxTreatment ?? "STANDARD");
@@ -203,7 +205,10 @@ export function RecurringForm({ data, initial }: { data: FormData; initial?: Rec
           </div>
           <div>
             <label className={label}>Nächste Ausführung *</label>
-            <input type="date" required value={nextRun} onChange={(e) => setNextRun(e.target.value)} className={`${input} mt-1`} />
+            <input type="date" required min={today} value={nextRun} onChange={(e) => setNextRun(e.target.value)} className={`${input} mt-1`} />
+            {nextRun && nextRun < today && (
+              <p role="alert" className="mt-1 text-xs text-red-700">Der Termin liegt in der Vergangenheit. Bitte das Jahr prüfen und heute oder einen späteren Tag wählen.</p>
+            )}
             {lines.some((line) => line.supplyKind === "GOODS") && (
               <p className="mt-1 text-xs text-gray-600">Bei Waren gilt der Periodenbeginn als Lieferdatum.</p>
             )}

@@ -11,10 +11,11 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
   const { bookMovement } = await import("../../lib/movements");
   const { createDraftInvoice, finalizeInvoice, createStornoInvoice, correctInvoiceRecipient } = await import("../../lib/invoices");
   const { recordPayment, settleFully, deletePayment } = await import("../../lib/payments");
-  const { generateInvoiceFromTemplate } = await import("../../lib/recurring");
+  const { generateInvoiceFromTemplate, runDueRecurringInvoices } = await import("../../lib/recurring");
   const { retryPendingRecurringDeliveries, sendInvoiceEmail } = await import("../../lib/mailer");
   const { createDeliveryNote } = await import("../../lib/delivery-notes");
   const { runDueExportSchedules } = await import("../../lib/export-schedule");
+  const { businessDay, addInterval } = await import("../../lib/dates");
   const tag = crypto.randomUUID();
   const user = await prisma.user.create({ data: { email: `${tag}@example.com`, name: "Regression", passwordHash: "unused", role: "ADMIN" } });
   const warehouse = await prisma.warehouse.create({ data: { name: `Test ${tag}` } });
@@ -121,10 +122,9 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
       const ids: string[] = [];
       const fromDates: string[] = [];
       const client = {
-        getAccounts: async () => [a, b].map((id) => ({ id, currency: "EUR" } as Account)),
+        getAccounts: async () => [a, b].map((id) => ({ id, currency: "EUR", aspspName: id === b ? "Revolut" : "Testbank" } as Account)),
         sync: async (id: string) => {
           ids.push(id);
-          if (id === b && ids.length === 2) throw new Error("Temporärer Fehler");
           return { newTransactions: 1, totalFetched: 1 };
         },
         getTransactions: async (id: string, page?: { from?: string }) => {
@@ -132,7 +132,10 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
           const items = id === a ? [{
             id: a, currency: "EUR", amount: "120.00", creditDebitIndicator: "CRDT", status: "BOOK",
             bookingDate: "2026-10-10", remittanceInformation: invoice.number, debtorName: customer.name,
-          } as Transaction] : [];
+          } as Transaction] : [{
+            id: b, currency: "EUR", amount: ids.length === 2 ? "0.001" : "0.00",
+            creditDebitIndicator: "DBIT", status: "BOOK", bookingDate: "2026-10-10",
+          } as Transaction];
           return { items, upcoming: [], total: items.length, upcomingAsOf: null };
         },
       };
@@ -142,9 +145,10 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
       const results = await Promise.all([1, 2].map(() => runDailyBankReconciliation(now, client)));
       assert.equal(results.filter(Boolean).length, 1);
       assert.equal(results.find(Boolean)?.matched, 0);
+      assert.match(results.find(Boolean)?.error ?? "", /Revolut: Unvollständiger oder ungültiger Umsatz/);
       assert.equal(fromDates[0], "2026-10-01");
       assert.deepEqual(ids, [a, b]);
-      assert.equal((await runDailyBankReconciliation(now, client))?.matched, 1);
+      assert.deepEqual(await runDailyBankReconciliation(now, client), { imported: 0, matched: 1, error: null });
       assert.equal(await runDailyBankReconciliation(now, client), undefined);
       assert.deepEqual(ids, [a, b, b]);
       const payment = await prisma.payment.findFirstOrThrow({ where: { invoiceId: invoice.id } });
@@ -446,14 +450,30 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
       assert.equal(updated.nextRun.toISOString(), nextRun.toISOString());
       assert.equal(await prisma.mailEvent.count({ where: { recipient: recipientEmail } }), 1);
     });
+    await t.test("Mehrere fällige Perioden bleiben auch bei wiederholtem Scheduler-Start gesperrt", async () => {
+      const stale = businessDay();
+      stale.setUTCFullYear(stale.getUTCFullYear() - 1);
+      const create = (nextRun: Date, autoSend: boolean) => prisma.recurringInvoice.create({ data: {
+        name: "Terminprüfung", customerId: customer.id, nextRun, autoSend, interval: "MONTHLY",
+        lines: { create: { position: 1, description: "Abo", quantity: 1, unitPrice: 10 } },
+      } });
+      const blocked = await create(stale, true);
+      const due = await create(new Date(Date.now() - 86400000), false);
+      await assert.rejects(generateInvoiceFromTemplate(blocked.id, user.id, stale), /Mehrere Termine/);
+      await runDueRecurringInvoices();
+      await runDueRecurringInvoices();
+      assert.equal(await prisma.invoice.count({ where: { recurringInvoiceId: blocked.id } }), 0);
+      assert.deepEqual((await prisma.recurringInvoice.findUniqueOrThrow({ where: { id: blocked.id } })).nextRun, stale);
+      assert.equal(await prisma.invoice.count({ where: { recurringInvoiceId: due.id } }), 1);
+    });
     await t.test("Vorlage pro Termin nur einmal, aktuelle Preise bei Folgeperiode", async () => {
       const software = await prisma.softwareItem.create({ data: { name: "Abo", unitPrice: 100 } });
-      const template = await prisma.recurringInvoice.create({ data: { name: "Test Abo", customerId: customer.id, nextRun: new Date("2026-01-31"), autoSend: false, lines: { create: { position: 1, softwareItemId: software.id, quantity: 1, unit: "Monat" } } } });
+      const template = await prisma.recurringInvoice.create({ data: { name: "Test Abo", customerId: customer.id, nextRun: businessDay(), autoSend: false, lines: { create: { position: 1, softwareItemId: software.id, quantity: 1, unit: "Monat" } } } });
       const results = await Promise.allSettled(Array.from({ length: 3 }, () => generateInvoiceFromTemplate(template.id, user.id, template.nextRun)));
       assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
       assert.equal(await prisma.invoice.count({ where: { recurringInvoiceId: template.id } }), 1);
       const updated = await prisma.recurringInvoice.findUniqueOrThrow({ where: { id: template.id } });
-      assert.equal(updated.nextRun.toISOString().slice(0, 10), "2026-02-28");
+      assert.deepEqual(updated.nextRun, addInterval(template.nextRun, template.interval));
       await prisma.softwareItem.update({ where: { id: software.id }, data: { unitPrice: 150 } });
       const next = await generateInvoiceFromTemplate(template.id, user.id);
       assert.equal(Number(next.invoice.netTotal), 150);

@@ -1,5 +1,6 @@
 import type { OpenBankingClient } from "@open-banking-io/client";
 import { prisma } from "@/lib/prisma";
+import { ApiError } from "@/lib/api-helpers";
 import { bankingSource, readStatement, saveStatement, withClient } from "@/lib/open-banking";
 import { autoReconcile } from "@/lib/bank-reconciliation";
 
@@ -63,32 +64,34 @@ export async function runDailyBankReconciliation(now = new Date(), testClient?: 
   if (!claim.count) return;
   let imported = 0;
   let matched = 0;
-  let failed = 0;
+  const failures: string[] = [];
   let error: string | null = null;
   try {
     const run = async (client: Client) => {
       const accounts = await client.getAccounts();
       const eur = accounts.filter((a) => a.currency === "EUR");
-      if (!eur.length) throw new Error("Kein EUR-Konto");
+      if (!eur.length) throw new ApiError(400, "Kein EUR-Konto gefunden.");
       const fingerprints: string[] = [];
-      for (const account of eur) {
+      for (const [index, account] of eur.entries()) {
         try {
-          if (account.needsReconnect) throw new Error("Verbindung erneuern");
+          if (account.needsReconnect) throw new ApiError(400, "Bitte die Bankverbindung erneuern.");
           const result = await syncAccount(client, account.id, today);
           imported += result.imported;
           fingerprints.push(...result.fingerprints);
-        } catch {
-          failed++;
+        } catch (cause) {
+          const bank = account.aspspName || `EUR-Konto ${index + 1}`;
+          const reason = cause instanceof ApiError ? cause.message : "Synchronisierung fehlgeschlagen.";
+          failures.push(`${bank}: ${reason}`);
         }
       }
       // Erst nach vollständigem Abruf aller Konten über konkurrierende Eingänge entscheiden.
-      if (!failed) matched = await autoReconcile(fingerprints, null, accounts.map((a) => a.iban));
+      if (!failures.length) matched = await autoReconcile(fingerprints, null, accounts.map((a) => a.iban));
     };
     if (testClient) await run(testClient);
     else await withClient(run);
-    if (failed) error = `Abgleich für ${failed === 1 ? "ein Konto" : failed + " Konten"} fehlgeschlagen. Bitte die Bankverbindung prüfen.`;
-  } catch {
-    error = "Bankabgleich fehlgeschlagen. Bitte die Zugangsdaten prüfen.";
+    if (failures.length) error = failures.join(" ") + " Automatische Zuordnung bis zum nächsten vollständigen Abruf ausgesetzt.";
+  } catch (cause) {
+    error = cause instanceof ApiError ? cause.message : "Bankabgleich fehlgeschlagen.";
   }
   await prisma.bankReconciliationRun.updateMany({
     where: { ...singleton, claimedAt: now },

@@ -7,9 +7,10 @@ type DecimalInputProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "type
   value: number;
   onValueChange: (value: number) => void;
   integer?: boolean;
+  allowNegative?: boolean;
 };
 
-export function DecimalInput({ value, onValueChange, integer = false, onBlur, ...props }: DecimalInputProps) {
+export function DecimalInput({ value, onValueChange, integer = false, allowNegative = false, onBlur, ...props }: DecimalInputProps) {
   const [text, setText] = useState(() => formatLocalizedNumber(value));
   const focused = useRef(false);
 
@@ -21,8 +22,8 @@ export function DecimalInput({ value, onValueChange, integer = false, onBlur, ..
     <input
       {...props}
       type="text"
-      inputMode={integer ? "numeric" : "decimal"}
-      pattern={integer ? "[0-9]+" : "[0-9]+([.,][0-9]+)?"}
+      inputMode={allowNegative ? "text" : integer ? "numeric" : "decimal"}
+      pattern={(allowNegative ? "-?" : "") + (integer ? "[0-9]+" : "[0-9]+([.,][0-9]+)?")}
       value={text}
       onFocus={() => { focused.current = true; }}
       onChange={(event) => {
