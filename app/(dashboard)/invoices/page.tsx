@@ -1,3 +1,4 @@
+import { compareInvoices } from "@/lib/invoice-order";
 import { invoiceSearchWhere } from "@/lib/invoice-search";
 import { DocumentFilters } from "@/components/document-filters";
 import { ListPagination } from "@/components/list-pagination";
@@ -30,9 +31,22 @@ export default async function InvoicesPage({
     status: statusFilter, issueDate: query.dateRange,
     ...invoiceSearchWhere(query.q),
   };
-  const pagination = query.pagination(await prisma.invoice.count({ where }));
-  const orderBy: Prisma.InvoiceOrderByWithRelationInput = query.sort === "number" ? { number: "asc" } : query.sort === "amount_desc" ? { grossTotal: "desc" } : { issueDate: query.sort === "date_asc" ? "asc" : "desc" };
-  const invoices = await prisma.invoice.findMany({ where, orderBy: [orderBy, { id: "desc" }], take: pagination.take, skip: pagination.skip, include: { customer: { select: { name: true } } } });
+  // Vor dem Seitenumbruch numerisch sortieren, auch bei Präfixen und wechselnder Stellenzahl.
+  const keys = query.sort === "amount_desc" ? null : await prisma.invoice.findMany({
+    where,
+    select: { id: true, issueDate: true, number: true },
+  });
+  const pagination = query.pagination(keys?.length ?? await prisma.invoice.count({ where }));
+  const compare = compareInvoices(query.sort);
+  const page = keys?.sort(compare).slice(pagination.skip, pagination.skip + pagination.take);
+  const invoices = await prisma.invoice.findMany({
+    where: page ? { id: { in: page.map(({ id }) => id) } } : where,
+    orderBy: page ? undefined : [{ grossTotal: "desc" }, { id: "desc" }],
+    take: pagination.take,
+    skip: page ? 0 : pagination.skip,
+    include: { customer: { select: { name: true } } },
+  });
+  if (page) invoices.sort(compare);
   const today = startOfToday();
 
   return (
