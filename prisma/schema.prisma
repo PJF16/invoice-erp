@@ -625,6 +625,8 @@ model Payment {
 model BankTransaction {
   id                 String    @id @default(cuid())
   fingerprint        String    @unique
+  csvFingerprint     String?   @unique
+  csvSnapshot        Json?
   accountIban        String?
   accountKey         String    @default("unknown")
   accountName        String?

@@ -106,7 +106,14 @@ Für die Starttermine verwendet derselbe PUT-Endpunkt einen separaten Request.
 {"accounts":[{"accountId":"KONTO_A","importFrom":"2026-10-01"},{"accountId":"KONTO_B","importFrom":null}]}
 ```
 
-Der Import beginnt frühestens am angegebenen Buchungstag. Bei einem früheren `from` verkürzt das ERP den Zeitraum automatisch. Liegt auch `to` davor, antwortet es mit HTTP 400. `null` entfernt die Grenze. Nicht aufgeführte Konten und bereits importierte Umsätze bleiben unverändert.
+Der reguläre Import beginnt frühestens am angegebenen Buchungstag. Bei einem früheren `from` verkürzt das ERP den Zeitraum automatisch. Liegt auch `to` davor, antwortet es mit HTTP 400. `null` entfernt die Grenze. Nicht aufgeführte Konten und bereits importierte Umsätze bleiben unverändert.
+
+**Historische Umsätze (Admin).** Vor der ersten Übernahme eine Datenbanksicherung erstellen. Unter Einstellungen → Open Banking ist der einmalige Abruf unabhängig vom Importbeginn möglich. Für die Vorschau liest `POST /api/open-banking/history` mit `{"query":{"accountId":"KONTO_ID","from":"2026-01-01","to":"2026-01-31"}}` den verfügbaren Auszug. Die Antwort enthält `preview.token` und `preview.items`. Zum Übernehmen dieselbe Anfrage um `"confirmation":{"token":"…","choices":{}}` ergänzen. Änderungen seit der Vorschau führen zu HTTP 409.
+
+- `known` bleibt unverändert. `new` wird importiert. `merge` aktualisiert einen eindeutigen CSV-Umsatz unter seiner bisherigen ID. Zahlungszuordnungen und der ursprüngliche CSV-Datensatz bleiben erhalten. Historische Umsätze werden nur manuell einer Rechnung zugeordnet.
+- Als mögliche Überschneidung gelten gleicher Buchungstag, Währung und vorzeichenrichtiger Betrag bei passendem oder unbekanntem Konto. Eindeutige Treffer erfordern zusätzlich eine eindeutige Paarung, bekannte übereinstimmende Konto- und Gegenkonto-IBAN, Valuta und Zahlungsreferenz. Abweichende Buchungstage bitte selbst prüfen.
+- `review` bleibt standardmäßig offen. In `choices` pro Fingerprint eine angebotene CSV-ID oder `new` für einen separaten Umsatz angeben. Mit `skip` lassen sich auch eindeutige Treffer und neue Umsätze auslassen. Reguläre Importe melden zurückgestellte Überschneidungen in `held`.
+
 
 Die folgenden Aufrufe benötigen Rechnungsrechte. Das ERP verwendet serverseitig die konfigurierten Zugangsdaten. Für die ERP-API gilt weiterhin der persönliche ERP-Schlüssel.
 

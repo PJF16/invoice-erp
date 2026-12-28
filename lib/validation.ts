@@ -551,3 +551,11 @@ export const reminderReviewSchema = z.object({
   eventId: z.string().min(1),
   accepted: z.boolean(),
 });
+
+export const bankHistorySchema = z.object({
+  query: openBankingImportSchema,
+  confirmation: z.object({
+    token: z.string().regex(/^[a-f0-9]{64}$/),
+    choices: z.record(z.string().regex(/^[a-f0-9]{64}$/), z.string().min(1).max(128)),
+  }).strict().optional(),
+}).strict();

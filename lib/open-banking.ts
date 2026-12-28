@@ -1,3 +1,4 @@
+import { filterOverlaps } from "@/lib/bank-history";
 import { checkCorrections } from "@/lib/bank-review";
 import { autoReconcile } from "@/lib/bank-reconciliation";
 import { cleanIban, insertBankRows } from "@/lib/bank-exclusions";
@@ -196,14 +197,15 @@ export async function saveStatement(
   const data = rows.map((row) => ({
     ...row, accountKey: row.accountKey || cleanIban(row.accountIban) || "unknown", importedById: userId,
   }));
-  const { inserted, corrected } = await prisma.$transaction(async (tx) => {
-    const inserted = await insertBankRows(data, connected, tx);
+  const { inserted, corrected, held } = await prisma.$transaction(async (tx) => {
+    const { accepted, held } = await filterOverlaps(tx, data, false);
+    const inserted = await insertBankRows(accepted, connected, tx);
     const corrected = await checkCorrections(tx, data);
-    return { inserted, corrected };
+    return { inserted, corrected, held };
   }, { timeout: 30000 });
   return {
     parsedRows, incomingRows: rows.filter((row) => Number(row.amount) > 0).length,
-    importedRows: inserted.length, corrected, duplicateRows: rows.length - inserted.length - corrected, automaticMatches: 0,
+    importedRows: inserted.length, corrected, held, duplicateRows: rows.length - inserted.length - corrected - held, automaticMatches: 0,
     unresolved: inserted.filter((row) => !row.ignoredAt && Number(row.amount) > 0).length,
   };
 }

@@ -68,6 +68,7 @@ type ImportResult = {
   incomingRows: number;
   importedRows: number;
   duplicateRows: number;
+  held?: number;
   corrected?: number;
   automaticMatches: number;
   unresolved: number;
@@ -241,6 +242,7 @@ export function BankReconciliation({ initialData }: Props) {
         {result && (
           <p className="mt-3 rounded-lg bg-green-50 p-3 text-sm text-green-800">
             {result.incomingRows} Zahlungseingänge gefunden. Insgesamt {result.importedRows} Umsätze neu importiert, {result.duplicateRows} bereits vorhanden.
+            {!!result.held && <span className="block text-amber-800">{result.held} mögliche Überschneidungen ausgelassen. Bitte unter Einstellungen → Open Banking → Historische Umsätze prüfen.</span>}
             {!!result.corrected && ` ${result.corrected} von der Bank geändert.`}
             {result.automaticMatches > 0 && ` ${result.automaticMatches} eindeutig zugeordnet.`}
             {result.unresolved > 0 && ` ${result.unresolved} benötigen eine Prüfung.`}

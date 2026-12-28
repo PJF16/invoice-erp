@@ -43,7 +43,7 @@ export async function bankOverview(filters: BankFilters) {
     prisma.bankTransaction.findMany({
       where, take: pageSize, skip: (page - 1) * pageSize, orderBy: [{ bookingDate: "desc" }, { id: "desc" }],
       select: {
-        id: true, accountKey: true, source: true, bookingDate: true, valueDate: true, description: true,
+        id: true, accountKey: true, source: true, csvFingerprint: true, bookingDate: true, valueDate: true, description: true,
         amount: true, currency: true, counterpartyName: true, counterpartyIban: true, paymentReference: true,
         reviewReason: true, exclusionReason: true, ignoredAt: true, payment: { select: { invoice: { select: { id: true, number: true } } } },
       },

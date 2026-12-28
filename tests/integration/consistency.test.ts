@@ -623,7 +623,7 @@ test("PostgreSQL: Parallelität, Storno und wiederkehrende Rechnungen", { skip: 
     });
     await t.test("Warenabo übernimmt Periodenbeginn, deaktivierte Vorlage stoppt den Scheduler", async () => {
       const template = await prisma.recurringInvoice.create({ data: {
-        name: "Waren", customerId: customer.id, nextRun: new Date("2026-09-01"), active: false, autoSend: false,
+        name: "Waren", customerId: customer.id, nextRun: businessDay(), active: false, autoSend: false,
         lines: { create: { position: 1, description: "Ware", supplyKind: "GOODS", quantity: 1, unitPrice: 10 } },
       } });
       await assert.rejects(generateInvoiceFromTemplate(template.id, user.id, template.nextRun), /deaktiviert/);

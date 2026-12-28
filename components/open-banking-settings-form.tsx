@@ -1,5 +1,6 @@
 "use client";
 
+import { BankHistory } from "./bank-history";
 import { useEffect, useState } from "react";
 import { useSettingsSection } from "./settings-workspace";
 import { safeFetch } from "@/lib/client-fetch";
@@ -125,6 +126,7 @@ export function OpenBankingSettingsForm({ initialSource }: { initialSource: Sour
           </form>}
         </section>
       )}
+      {eur.length > 0 && <BankHistory accounts={eur} />}
     </div>
   );
 }

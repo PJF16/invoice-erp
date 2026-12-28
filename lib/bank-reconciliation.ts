@@ -1,3 +1,4 @@
+import { filterOverlaps } from "@/lib/bank-history";
 import { bankReviews, detectReturns } from "@/lib/bank-review";
 import { applyBankExclusions, cleanIban, insertBankRows } from "@/lib/bank-exclusions";
 import { createHash } from "node:crypto";
@@ -391,17 +392,21 @@ export async function importElbaCsv(text: string, filename: string, userId: stri
   const filenameIban = filename.toUpperCase().match(/AT\d{18}/)?.[0] ?? null;
   const accountIban = filenameIban ?? configuredIban?.replace(/\s/g, "").toUpperCase() ?? null;
   const rows = parsed.filter((row) => row.amount !== 0);
-  const added = await insertBankRows(rows.map((row) => ({
+  const data = rows.map((row) => ({
     ...row, fingerprint: fingerprint(accountIban, row), accountIban,
     accountKey: cleanIban(accountIban) || "unknown", importedById: userId,
-  })));
+  }));
+  const { added, held } = await prisma.$transaction(async tx => {
+    const { accepted, held } = await filterOverlaps(tx, data, true);
+    return { added: await insertBankRows(accepted, [], tx), held };
+  }, { timeout: 30000 });
   const pending = added.filter((item) => Number(item.amount) > 0 && !item.ignoredAt);
   const automaticMatches = await autoReconcile(pending.map((item) => item.fingerprint), userId);
   return {
     parsedRows: parsed.length,
     incomingRows: rows.filter((row) => row.amount > 0).length,
     importedRows: added.length,
-    duplicateRows: rows.length - added.length,
+    held, duplicateRows: rows.length - added.length - held,
     automaticMatches,
     unresolved: pending.length - automaticMatches,
   };

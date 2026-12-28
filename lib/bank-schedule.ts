@@ -28,21 +28,23 @@ async function syncAccount(client: Client, accountId: string, today: Date) {
   const startDate = settings?.importFrom ?? null;
   const previous = cursor?.startDate?.getTime() === startDate?.getTime() ? cursor?.through : undefined;
   const historyFrom = firstImportDay(today, startDate, previous ? cursor?.historyFrom ?? firstImportDay(previous, null) : undefined);
-  if (historyFrom > today) return { imported: 0, fingerprints: [] };
+  if (historyFrom > today) return { imported: 0, held: 0, fingerprints: [] };
   if (!previous || previous < today) await client.sync(accountId);
   let imported = 0;
+  let held = 0;
   const fingerprints: string[] = [];
   for (let from = historyFrom; from <= today;) {
     const to = new Date(Math.min(today.getTime(), from.getTime() + 29 * DAY));
     const statement = await readStatement(client, { accountId, from: iso(from), to: iso(to) });
     const result = await saveStatement(statement.rows, statement.parsedRows, null, statement.connected);
     imported += result.importedRows;
+    held += result.held;
     fingerprints.push(...statement.rows.map((row) => row.fingerprint));
     from = new Date(to.getTime() + DAY);
   }
   const data = { startDate, through: today, historyFrom };
   await prisma.bankSyncCursor.upsert({ where, create: { accountId, ...data }, update: data });
-  return { imported, fingerprints };
+  return { imported, held, fingerprints };
 }
 
 // Die Sperre gilt über Prozessgrenzen hinweg und verfällt nach einem Serverabbruch.
@@ -63,6 +65,7 @@ export async function runDailyBankReconciliation(now = new Date(), testClient?: 
   });
   if (!claim.count) return;
   let imported = 0;
+  let held = 0;
   let matched = 0;
   const failures: string[] = [];
   let error: string | null = null;
@@ -77,6 +80,7 @@ export async function runDailyBankReconciliation(now = new Date(), testClient?: 
           if (account.needsReconnect) throw new ApiError(400, "Bitte die Bankverbindung erneuern.");
           const result = await syncAccount(client, account.id, today);
           imported += result.imported;
+          held += result.held;
           fingerprints.push(...result.fingerprints);
         } catch (cause) {
           const bank = account.aspspName || `EUR-Konto ${index + 1}`;
@@ -93,9 +97,10 @@ export async function runDailyBankReconciliation(now = new Date(), testClient?: 
   } catch (cause) {
     error = cause instanceof ApiError ? cause.message : "Bankabgleich fehlgeschlagen.";
   }
+  const warning = held ? held + " mögliche CSV-Duplikate ausgelassen. Bitte unter Einstellungen → Open Banking → Historische Umsätze prüfen." : null;
   await prisma.bankReconciliationRun.updateMany({
     where: { ...singleton, claimedAt: now },
-    data: { claimedAt: null, finishedAt: new Date(), completedDay: error ? undefined : today, imported, matched, error },
+    data: { claimedAt: null, finishedAt: new Date(), completedDay: error ? undefined : today, imported, matched, error: error ?? warning },
   });
   if (error) console.warn("Scheduler:", error);
   return { imported, matched, error };

@@ -81,7 +81,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: Pro
                     <div className="font-medium">{row.counterpartyName || row.counterpartyIban || "—"}</div>
                     <div className="mt-1 text-gray-600">{row.paymentReference || row.description}</div>
                     <details className="mt-1 text-xs text-gray-500"><summary className="cursor-pointer">Details</summary>
-                      {row.counterpartyIban}<p>{row.description}</p>Valuta {formatDate(row.valueDate)} · {row.source === "OPEN_BANKING" ? "open-banking.io" : "ELBA"}
+                      {row.counterpartyIban}<p>{row.description}</p>Valuta {formatDate(row.valueDate)} · {row.source === "OPEN_BANKING" ? (row.csvFingerprint ? "open-banking.io · ursprünglich ELBA-CSV" : "open-banking.io") : "ELBA"}
                     </details>
                   </td>
                   <td className={"whitespace-nowrap p-4 text-right font-semibold tabular-nums " + (row.amount > 0 ? "text-green-800" : "")}>
